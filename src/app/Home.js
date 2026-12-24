@@ -74,7 +74,10 @@ export default function Home({ user, logout }) {
     note("");
     scroll.current?.scrollTo({ y: 0, animated: false });
   };
-  const { portfolio, account, watch, ready, mutate } = useAccount(user);
+  const { portfolio, account, watch, ready, mutate, syncFailed } = useAccount(
+    user,
+    page,
+  );
   const equitySearch = modal === "search" && page !== 1 && page !== 3;
   const { directory, directoryError, results } = useEquitySearch(
     equitySearch,
@@ -133,6 +136,7 @@ export default function Home({ user, logout }) {
   const toggle = (s) =>
     mutate("watch", { id: s.id }).catch(() => show("storage"));
   const {
+    exits,
     receipt,
     setReceipt,
     qty,
@@ -145,6 +149,7 @@ export default function Home({ user, logout }) {
     ask,
     submit,
   } = useOrderTicket({
+    version: portfolio.version,
     account,
     id,
     ready,
@@ -198,11 +203,12 @@ export default function Home({ user, logout }) {
     <ChartPanel
       layout={{ deskWeb, mobile, stack, big, w, h }}
       instrument={{ a, id, perp, directory, watch, xyzReady, hasContract }}
-      controls={{ r, range, line, expand, setLine }}
+      controls={{ r, range, line, expand, setLine, side }}
       {...{ page, show, toggle, jump, data, error }}
     />
   );
   const desk = {
+    exits,
     chart,
     big,
     stack: deskWeb ? false : stack,
@@ -313,65 +319,58 @@ export default function Home({ user, logout }) {
             />
           ) : (
             <>
-              <View style={{ ...spread, flexWrap: "wrap", gap: 6 }}>
-                {page === 1 && !mobile ? (
-                  <View style={{ flex: 1, marginRight: 16 }}>
-                    <Ticker
-                      all={all.filter((s) => s.p > 0)}
-                      pick={pick}
-                      selected={id}
-                    />
-                  </View>
-                ) : (
-                  page !== 0 && (
+              {page !== 0 && (
+                <View style={{ ...spread, flexWrap: "wrap", gap: 6 }}>
+                  {page === 1 && !mobile ? (
+                    <View style={{ flex: 1, marginRight: 16 }}>
+                      <Ticker
+                        all={all.filter((s) => s.p > 0)}
+                        pick={pick}
+                        selected={id}
+                      />
+                    </View>
+                  ) : (
                     <T
                       s={mobile ? 21 : 27}
                       f="bold"
                       style={{ letterSpacing: -0.65 }}
                     >
-                      {page === 3 ? "Dấu hiệu thao túng giá" : tabs[page]}
+                      {page === 3 ? "Giám sát bất thường" : tabs[page]}
                     </T>
-                  )
-                )}
-                {page === 3 ? (
-                  <View style={{ ...row, gap: 7 }}>
-                    <View
-                      style={{
-                        width: 7,
-                        height: 7,
-                        borderRadius: 4,
-                        backgroundColor: "#ffc367",
-                      }}
-                    />
-                    <T s={12} c={muted}>
-                      Theo phiên
-                    </T>
-                  </View>
-                ) : (
-                  <B on={() => show("info")} style={{ padding: 3 }}>
-                    <View
-                      style={{
-                        width: 7,
-                        height: 7,
-                        borderRadius: 5,
-                        backgroundColor: live ? green : "#f7bf61",
-                      }}
-                    />
-                    <T s={12} c={muted}>
-                      {perp
-                        ? "XYZ · Hyperliquid"
-                        : page === 0 &&
-                            status === "online" &&
-                            feed?.focus === id &&
-                            !feed.streaming
-                          ? "IEX · Giá theo đợt"
-                          : messages[status]}
-                    </T>
-                    <Info color={muted} size={15} />
-                  </B>
-                )}
-              </View>
-              {page < 2 && a.time && (!deskWeb || !fresh()) && (
+                  )}
+                  {page === 3 ? (
+                    <View style={{ ...row, gap: 7 }}>
+                      <View
+                        style={{
+                          width: 7,
+                          height: 7,
+                          borderRadius: 4,
+                          backgroundColor: green,
+                        }}
+                      />
+                      <T s={12} c={muted}>
+                        Sau phiên
+                      </T>
+                    </View>
+                  ) : (
+                    <B on={() => show("info")} style={{ padding: 3 }}>
+                      <View
+                        style={{
+                          width: 7,
+                          height: 7,
+                          borderRadius: 5,
+                          backgroundColor: live ? green : "#f7bf61",
+                        }}
+                      />
+                      <T s={12} c={muted}>
+                        {perp ? "XYZ · Hyperliquid" : messages[status]}
+                      </T>
+                      <Info color={muted} size={15} />
+                    </B>
+                  )}
+                </View>
+              )}
+              {page === 1 && a.time && (!deskWeb || !fresh()) && (
                 <T c={fresh() ? muted : "#ffc367"} s={12}>
                   {perp
                     ? "Mark · XYZ"
@@ -379,7 +378,7 @@ export default function Home({ user, logout }) {
                       ? "IEX"
                       : "Đã ngắt kết nối · Giá cuối"}{" "}
                   · {id} · {new Date(a.time).toLocaleString("vi-VN")}{" "}
-                  {!fresh() && page === 1 ? " · Tạm khóa đặt lệnh" : ""}
+                  {!fresh() ? " · Tạm khóa đặt lệnh" : ""}
                 </T>
               )}
               {page === 3 ? (
@@ -410,7 +409,7 @@ export default function Home({ user, logout }) {
                   <T>Đang chờ báo giá để định giá vị thế và hợp đồng…</T>
                   <Action title="Chọn mã" on={() => show("search")} />
                 </View>
-              ) : !feed && !perp && page !== 0 ? (
+              ) : !feed && !perp && page !== 0 && page !== 2 ? (
                 <View style={{ ...box, padding: 22, gap: 16 }}>
                   <T f="bold" s={19}>
                     Chưa có giá thị trường
@@ -423,7 +422,7 @@ export default function Home({ user, logout }) {
                   <Action title="Kết nối lại" on={() => refresh(tick + 1)} />
                 </View>
               ) : page === 2 ? (
-                <Portfolio {...desk} />
+                <Portfolio {...desk} syncFailed={syncFailed} />
               ) : page === 1 ? (
                 <Trade {...desk} />
               ) : (

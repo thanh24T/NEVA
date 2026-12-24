@@ -1,14 +1,17 @@
 import React, { useState, useEffect } from "react";
+import { useExitLevels } from "./ExitLevels";
 import {
   trade,
   orderMargin,
   leverageOf,
   execution,
   liquidation,
+  validateExits,
 } from "../../../shared/trading";
 
 const initialTicket = { qty: "10", leverage: "1", side: 1 };
 export function useOrderTicket({
+  version,
   account,
   id,
   ready,
@@ -31,6 +34,24 @@ export function useOrderTicket({
     [side, direction] = useState(initialTicket.side),
     [order, confirm] = useState(null);
   const previousPositions = React.useRef(account.positions);
+  const previousFill = React.useRef(account.history[0]?.time);
+  useEffect(() => {
+    const fill = account.history[0];
+    if (!fill || previousFill.current === fill.time) return;
+    previousFill.current = fill.time;
+    if (["Chốt lời", "Cắt lỗ"].includes(fill.kind))
+      setReceipt({ ...fill, closed: fill.qty });
+  }, [account.history]);
+  const exits = useExitLevels({
+    id,
+    a,
+    account,
+    side,
+    qty,
+    ready,
+    mutate,
+    perp,
+  });
   useEffect(() => {
     const wasOpen = previousPositions.current[id]?.size;
     previousPositions.current = account.positions;
@@ -65,7 +86,23 @@ export function useOrderTicket({
       ).positions[id];
       if (next.perp && (a.p - liquidation(next)) * next.size <= 0)
         throw Error("Giá đánh dấu đã chạm ngưỡng thanh lý. Hãy giảm đòn bẩy.");
-      confirm({ sign, n, p: px, id, leverage, opened, perp });
+      const limits =
+        perp && !old?.size && exits.dirty
+          ? validateExits(next, a, exits.limits)
+          : undefined;
+      if (perp && next.size && old?.size && exits.dirty)
+        throw Error("Lưu hoặc bỏ chỉnh sửa TP/SL trước khi đổi vị thế.");
+      confirm({
+        sign,
+        n,
+        p: px,
+        id,
+        leverage,
+        opened,
+        perp,
+        exits: limits,
+        version,
+      });
       show("order");
       note("");
     } catch (e) {
@@ -76,12 +113,15 @@ export function useOrderTicket({
     try {
       if (!fresh() || order.id !== id || order.perp !== perp)
         throw Error("Giá đã thay đổi. Vui lòng xem lại lệnh.");
+      if (order.version !== version)
+        throw Error("Vị thế đã thay đổi. Vui lòng xem lại lệnh.");
       const result = await mutate("trade", {
         product: perp ? "xyz" : "iex",
         id,
         sign: order.sign,
         qty: order.n,
         leverage: order.leverage,
+        exits: order.exits,
       });
       if (!result) return;
       const fill = result.account.history[0];
@@ -105,6 +145,7 @@ export function useOrderTicket({
     show("");
   };
   return {
+    exits,
     receipt,
     setReceipt,
     qty,

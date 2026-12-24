@@ -5,32 +5,49 @@ import Svg, { Circle } from "react-native-svg";
 import { ArrowUpRight, Wallet } from "lucide-react-native";
 import { T, B, row, spread, white, muted, border, tint } from "../../ui";
 import { tone, green } from "../../ui/format";
-import {
-  surface,
-  rule,
-  usd,
-  signed,
-  blue,
-  amber,
-  Stat,
-  Pair,
-} from "./TradingUI";
+import { surface, rule, usd, signed, blue, amber, Stat } from "./TradingUI";
 import { Ledger } from "./Ledger";
+import { analyzeTrades } from "../../../shared/tradeAnalysis";
 
-function Allocation({ free, margin, balance, positions }) {
+function Allocation({ free, margin, balance, positions, syncFailed, account }) {
+  const history = React.useMemo(() => analyzeTrades(account), [account]);
+  const closed = !positions.length && history.exits.length > 0;
+  const percentage = balance > 0 ? (margin * 100) / balance : null;
+  const usage =
+    percentage === null
+      ? "—"
+      : margin === 0
+        ? "0%"
+        : percentage < 0.01
+          ? "<0.01%"
+          : percentage.toFixed(percentage < 1 ? 2 : 1) + "%";
   const long = positions.reduce(
     (n, p) => n + (p.size > 0 ? positionMargin(p) : 0),
     0,
   );
-  const parts = [Math.max(0, free), long, Math.max(0, margin - long)];
+  const parts = closed
+    ? [0, ...history.sides.map((s) => s.count)]
+    : [Math.max(0, free), long, Math.max(0, margin - long)];
   const total = parts.reduce((s, v) => s + v, 0) || 1;
   const colors = [green, blue, amber];
   let start = 0;
   return (
-    <View style={{ ...surface, justifyContent: "space-between" }}>
-      <T f="bold" s={17}>
-        Phân bổ vốn
-      </T>
+    <View
+      testID="allocation"
+      style={{ ...surface, justifyContent: "space-between" }}
+    >
+      <View style={{ ...spread, flexWrap: "wrap", gap: 5 }}>
+        <T f="bold" s={17}>
+          {closed ? "Kết quả đã chốt" : "Phân bổ vốn"}
+        </T>
+        <T s={12} c={syncFailed ? amber : muted}>
+          {syncFailed
+            ? "Chưa đồng bộ · Đang thử lại"
+            : positions.length
+              ? positions.length + " vị thế mở"
+              : "Không có vị thế mở"}
+        </T>
+      </View>
       <View style={{ ...row, gap: 16 }}>
         <View style={{ alignItems: "center", justifyContent: "center" }}>
           <Svg width={116} height={116} viewBox="0 0 116 116">
@@ -63,11 +80,11 @@ function Allocation({ free, margin, balance, positions }) {
             })}
           </Svg>
           <View style={{ position: "absolute", alignItems: "center" }}>
-            <T f="heavy" s={18}>
-              {balance > 0 ? ((margin / balance) * 100).toFixed(1) + "%" : "—"}
+            <T f="heavy" s={usage.length > 5 ? 15 : 18}>
+              {closed ? history.exits.length : usage}
             </T>
             <T c={muted} s={11}>
-              Ký quỹ
+              {closed ? "Lần chốt" : "Ký quỹ"}
             </T>
           </View>
         </View>
@@ -84,15 +101,50 @@ function Allocation({ free, margin, balance, positions }) {
                   }}
                 />
                 <T c={muted} s={12}>
-                  {l}
+                  {closed && i > 0
+                    ? l + " (" + history.sides[i - 1].count + ")"
+                    : l}
                 </T>
               </View>
-              <T s={13}>{usd(i ? parts[i] : free)}</T>
+              {closed && i > 0 ? (
+                <T
+                  s={13}
+                  c={
+                    history.sides[i - 1].net
+                      ? tone(history.sides[i - 1].net)
+                      : muted
+                  }
+                >
+                  {signed(history.sides[i - 1].net)} USD
+                </T>
+              ) : (
+                <T s={13}>{usd(i ? parts[i] : free)}</T>
+              )}
             </View>
           ))}
         </View>
       </View>
-      <Pair name="Tổng ký quỹ" value={usd(margin)} />
+      {closed && (
+        <T s={11} c={muted}>
+          Lãi/lỗ đã chốt theo chiều vị thế, trước phí và funding. Tối đa 200 bản
+          ghi gần nhất.
+        </T>
+      )}
+      <View style={{ ...spread, ...rule }}>
+        <T c={muted} s={13}>
+          Tổng ký quỹ
+        </T>
+        <View style={{ ...row, gap: 10 }}>
+          {closed && (
+            <T c={muted} s={12}>
+              {usage}
+            </T>
+          )}
+          <T f="bold" s={13}>
+            {usd(margin)}
+          </T>
+        </View>
+      </View>
     </View>
   );
 }

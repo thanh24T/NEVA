@@ -1,4 +1,5 @@
 import { stocks } from "../../shared/instruments";
+import { execution, freshPerp } from "../../shared/trading";
 import React from "react";
 import { View, Pressable } from "react-native";
 import {
@@ -26,7 +27,21 @@ export default function ChartPanel({
 }) {
   const { deskWeb, mobile, stack, big, w, h } = layout;
   const { a, id, perp, directory, watch, xyzReady, hasContract } = instrument;
-  const { r, range, line, expand, setLine } = controls;
+  const { r, range, line, expand, setLine, side } = controls;
+  const quote = perp && freshPerp(a) ? execution(a, side) : null;
+  const quoteSide = side === 1 ? "Ask" : "Bid";
+  const tradePrice = perp && a.last > 0;
+  const px = quote ?? (tradePrice ? a.last : null);
+  const displayed = px ? { ...a, p: px, change: (px / a.prev - 1) * 100 } : a;
+  const priceLabel = perp ? (
+    <T s={11} c={muted}>
+      {quote
+        ? quoteSide + " · " + new Date(a.quoteTime).toLocaleTimeString("vi-VN")
+        : tradePrice
+          ? "Khớp " + new Date(a.lastTime).toLocaleTimeString("vi-VN")
+          : "Giá đánh dấu"}
+    </T>
+  ) : null;
   return (
     (page === 0 || a.p > 0) && (
       <View
@@ -72,10 +87,11 @@ export default function ChartPanel({
           </View>
           {!mobile && (
             <View style={{ ...row, gap: 10 }}>
+              {priceLabel}
               <T s={deskWeb && w < 850 ? 20 : 24} f="heavy">
-                {a.p > 0 ? "$" + money(a.p) : "—"}
+                {displayed.p > 0 ? "$" + money(displayed.p) : "—"}
               </T>
-              <Change a={a} />
+              <Change a={displayed} />
             </View>
           )}
           {page === 0 && !mobile && xyzReady && hasContract && (
@@ -85,13 +101,16 @@ export default function ChartPanel({
         {mobile && (
           <View style={{ ...row, gap: 10, flexWrap: "wrap" }}>
             <T f="heavy" s={mobile ? 26 : 32}>
-              {a.p > 0 ? "$" + money(a.p) : "—"}
+              {displayed.p > 0 ? "$" + money(displayed.p) : "—"}
             </T>
-            <Change a={a} />
-            <T c={tone(a.change)} s={13}>
-              {a.change > 0 ? "+" : ""}
-              {Number.isFinite(a.change)
-                ? money(a.p - a.p / (1 + a.change / 100)) + " USD"
+            <Change a={displayed} />
+            {priceLabel}
+            <T c={tone(displayed.change)} s={13}>
+              {displayed.change > 0 ? "+" : ""}
+              {Number.isFinite(displayed.change)
+                ? money(
+                    displayed.p - displayed.p / (1 + displayed.change / 100),
+                  ) + " USD"
                 : "—"}
             </T>
           </View>
@@ -130,7 +149,11 @@ export default function ChartPanel({
         </View>
         {data ? (
           <Chart
-            key={id}
+            key={(perp ? "perp/" : "stock/") + id}
+            quote={quote}
+            quoteSide={quoteSide}
+            drawingTools={perp}
+            symbol={id}
             data={data}
             line={line}
             r={r}

@@ -35,7 +35,7 @@ function sendMail(email, report) {
 async function deliver(accounts, user, report, send = sendMail) {
   if (!report?.analysis?.trim() || !report.points?.length) return;
   const key = [user.id, report.summary.symbol, report.summary.day];
-  const state = accounts.mailState(...key);
+  const state = await accounts.mailState(...key);
   if (state === "sent" || state === "sending") return state;
   if (
     !["SMTP_HOST", "SMTP_USER", "SMTP_PASSWORD"].every((k) =>
@@ -43,7 +43,7 @@ async function deliver(accounts, user, report, send = sendMail) {
     )
   )
     return "unconfigured";
-  if (!accounts.claimMail(...key)) return accounts.mailState(...key);
+  if (!(await accounts.claimMail(...key))) return accounts.mailState(...key);
   let status;
   try {
     await send(user.email, report);
@@ -51,7 +51,7 @@ async function deliver(accounts, user, report, send = sendMail) {
   } catch {
     status = "failed";
   }
-  accounts.finishMail(...key, status);
+  await accounts.finishMail(...key, status);
   return status;
 }
 module.exports = { deliver };

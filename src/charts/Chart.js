@@ -81,18 +81,18 @@ function aggregate(data, count) {
     };
   });
 }
-export default function Chart({ data, r, line, height: H }) {
+export default function Chart({ data, r, line, height: H, quote }) {
   const [w, width] = useState(0),
     [x, move] = useState(null);
   const W = w - 63,
     bars = aggregate(data, w < 500 ? 52 : 110),
     n = bars.length,
     step = W / n;
-  const max = Math.max(...bars.map((b) => b.h)),
-    min = Math.min(...bars.map((b) => b.l)),
+  const max = Math.max(quote ?? -Infinity, ...bars.map((b) => b.h)),
+    min = Math.min(quote ?? Infinity, ...bars.map((b) => b.l)),
     vol = Math.max(1, ...bars.map((b) => b.v));
   const y = (p) => 18 + ((max - p) / (max - min || 1)) * (H - 110);
-  const last = bars[n - 1].c,
+  const last = quote ?? bars[n - 1].c,
     idx = Math.min(n - 1, Math.max(0, Math.floor(x / step))),
     b = bars[idx],
     ticks = w < 500 ? 4 : 7;

@@ -1,32 +1,15 @@
 import React from "react";
 import { View, Pressable } from "react-native";
 import {
-  Activity,
   ChevronLeft,
   ChevronRight,
-  ShieldCheck,
   Clock,
-  TriangleAlert,
+  LocateFixed,
 } from "lucide-react-native";
-import { T, B, row, spread, white, muted, border } from "../../ui";
+import { T, B, row, spread, white, muted, border, bg } from "../../ui";
 import { green, red } from "../../ui/format";
-import { amber, card, rule, fmt, signed, Heading, Pair } from "./RiskUI";
+import { amber, rule, fmt, signed, Pair } from "./RiskUI";
 import Plot from "./EnergyPlot";
-
-// Reports saved before version 3 included minute counts in the narrative.
-function reportText(report) {
-  if (report.analysis_version >= 3) return report.analysis;
-  return report.analysis
-    .replace(/\s+(?:tại|trong)\s+\d+(?:\s*\/\s*\d+)?\s+phút theo dõi/gi, "")
-    .replace(
-      /(?:Tổng )?Số phút (?:có cảnh báo|vượt ngưỡng)\s*:\s*\d+\s*\/\s*\d+;\s*tức là toàn bộ/gi,
-      "Toàn bộ",
-    )
-    .replace(
-      /(?:Tổng )?Số phút (?:có cảnh báo|vượt ngưỡng)\s*:\s*\d+\s*\/\s*\d+\.\s*/gi,
-      "",
-    );
-}
 export default function RiskReport({
   report,
   index,
@@ -35,32 +18,29 @@ export default function RiskReport({
   stack,
 }) {
   const { points, summary } = report,
-    last = points.length - 1,
-    cursor = Math.min(index, last),
-    p = points[cursor];
+    last = points.length - 1;
   const peak = points.reduce(
-    (best, pt, i) => (pt.margin > points[best].margin ? i : best),
+    (best, p, i) => (p.margin > points[best].margin ? i : best),
     0,
   );
+  const cursor = Math.min(index ?? peak, last),
+    p = points[cursor];
   const blocks = Array.from(
     { length: Math.ceil(points.length / 15) },
-    (_, i) => {
-      const group = points.slice(i * 15, i * 15 + 15);
-      const pos = group.reduce(
-        (best, pt, j) => (pt.margin > group[best].margin ? j : best),
+    (_, j) => {
+      const start = j * 15,
+        group = points.slice(start, start + 15);
+      const best = group.reduce(
+        (i, v, k) => (v.margin > group[i].margin ? k : i),
         0,
       );
-      return {
-        i: i * 15 + pos,
-        max: group[pos].margin,
-        count: group.filter((pt) => pt.alert).length,
-      };
+      return { i: start + best, alert: group.some((v) => v.alert) };
     },
   );
   const stats = [
     [
       "Tín hiệu trong phiên",
-      summary.alert_minutes ? "Có cảnh báo" : "Không có cảnh báo",
+      summary.alert_minutes ? "Có cảnh báo" : "Không cảnh báo",
       summary.alert_minutes ? red : green,
     ],
     ["Độ lệch lớn nhất", signed(points[peak].margin), white],
@@ -71,115 +51,91 @@ export default function RiskReport({
       summary.close_alert ? red : green,
     ],
   ];
-  const layout = { gap: 12, flexDirection: stack ? "column" : "row" },
-    left = stack ? {} : { flex: 1 },
-    right = stack ? {} : { width: "32%" };
   return (
     <>
-      <View style={{ ...card, backgroundColor: "#111f30" }}>
-        <View style={{ ...spread, flexWrap: "wrap", gap: 8 }}>
-          <T f="bold" s={16}>
-            {summary.symbol} {summary.day.split("-").reverse().join("/")}
-          </T>
-          <T c={muted} s={12}>
-            09:30 – {points[last].time} / New York
-          </T>
-        </View>
-        <View style={{ ...row, flexWrap: "wrap", rowGap: 16 }}>
-          {stats.map(([label, value, color], i) => (
-            <View
-              key={label}
-              style={{
-                width: compact ? "50%" : "25%",
-                gap: 6,
-                paddingLeft: i % (compact ? 2 : 4) ? 12 : 0,
-                borderLeftColor: border,
-                borderLeftWidth: i % (compact ? 2 : 4) ? 1 : 0,
-              }}
-            >
-              <T c={muted} s={12}>
-                {label}
-              </T>
-              <T c={color} f="bold" s={compact ? 16 : 22}>
-                {value}
-              </T>
-            </View>
-          ))}
-        </View>
+      <View style={{ ...row, flexWrap: "wrap", rowGap: 15 }}>
+        {stats.map(([label, value, c], i) => (
+          <View
+            key={label}
+            style={{
+              width: compact ? "50%" : "25%",
+              gap: 5,
+              ...(i % (compact ? 2 : 4)
+                ? {
+                    paddingLeft: compact ? 10 : 18,
+                    borderLeftWidth: 1,
+                    borderColor: border,
+                  }
+                : {}),
+            }}
+          >
+            <T s={12} c={muted}>
+              {label}
+            </T>
+            <T f="bold" s={compact ? 15 : 19} c={c}>
+              {value}
+            </T>
+          </View>
+        ))}
       </View>
-      {summary.alert_minutes === points.length && (
-        <View
-          style={{
-            ...row,
-            gap: 10,
-            padding: 12,
-            backgroundColor: "#2b251f",
-            borderRadius: 8,
-          }}
-        >
-          <TriangleAlert color={amber} size={19} />
-          <T style={{ flex: 1, lineHeight: 20 }} c={amber} s={13}>
-            Cả phiên vượt ngưỡng. Cần kiểm định lại ngưỡng năm 2020 trước khi
-            diễn giải tín hiệu này. Chưa đủ cơ sở kết luận thao túng giá.
-          </T>
-        </View>
-      )}
-      <View style={layout}>
-        <View style={{ ...card, ...left }}>
-          <Heading icon={Activity} title="Diễn biến bất thường">
-            <View
-              style={{
-                ...row,
-                gap: compact ? 6 : 12,
-                flexWrap: "wrap",
-                maxWidth: "100%",
-              }}
-            >
+      <View
+        style={{
+          ...rule,
+          paddingTop: compact ? 14 : 18,
+          flexDirection: stack ? "column" : "row",
+          gap: compact ? 14 : 20,
+        }}
+      >
+        <View style={{ gap: 10, ...(!stack ? { flex: 1, minWidth: 0 } : {}) }}>
+          <View style={{ ...spread, gap: 10, flexWrap: "wrap" }}>
+            <T s={16} f="bold">
+              Diễn biến tín hiệu
+            </T>
+            <View style={{ ...row, gap: 12, flexWrap: "wrap" }}>
               {[
                 ["Năng lượng", green],
                 ["Ngưỡng", amber],
                 ["Vượt ngưỡng", red],
-              ].map(([name, c]) => (
-                <View key={name} style={{ ...row, gap: 5 }}>
+              ].map(([label, c]) => (
+                <View key={label} style={{ ...row, gap: 5 }}>
                   <View
                     style={{
+                      width: 12,
+                      height: c === red ? 8 : 2,
+                      borderRadius: 2,
                       backgroundColor: c,
-                      width: 8,
-                      height: 8,
-                      borderRadius: 4,
+                      opacity: c === red ? 0.7 : 1,
                     }}
                   />
-                  <T c={muted} s={12}>
-                    {name}
+                  <T s={11} c={muted}>
+                    {label}
                   </T>
                 </View>
               ))}
             </View>
-          </Heading>
+          </View>
           <Plot {...{ points, index: cursor, setIndex, compact }} />
-          <View style={{ gap: 6 }}>
-            <View style={{ ...spread, flexWrap: "wrap", gap: 6 }}>
+          <View style={{ gap: 2 }}>
+            <View style={spread}>
               <T c={muted} s={12}>
-                Tín hiệu theo 15 phút
+                Từng khoảng 15 phút
               </T>
-              <B on={() => setIndex(peak)} style={{ padding: 3 }}>
-                <T c={green} s={12}>
-                  Đến đỉnh {points[peak].time}
-                </T>
-              </B>
+              <T s={12} c={muted}>
+                09:30 – {points[last].time}
+              </T>
             </View>
-            <View style={{ ...row, gap: 3 }}>
-              {blocks.map((v, i) => (
+            <View style={{ ...row, gap: compact ? 2 : 3 }}>
+              {blocks.map((b, i) => (
                 <Pressable
                   key={i}
                   accessibilityRole="button"
-                  accessibilityLabel={"Đỉnh khoảng " + points[v.i].time}
-                  onPress={() => setIndex(v.i)}
+                  accessibilityLabel={"Đỉnh khoảng " + points[b.i].time}
+                  onPress={() => setIndex(b.i)}
                   style={({ focused }) => ({
                     flex: 1,
-                    height: 32,
+                    height: 30,
                     justifyContent: "center",
-                    borderBottomWidth: 3,
+                    borderBottomWidth: 2,
                     borderColor:
                       focused || Math.floor(cursor / 15) === i
                         ? white
@@ -188,90 +144,103 @@ export default function RiskReport({
                 >
                   <View
                     style={{
-                      height: 16,
-                      borderRadius: 3,
-                      backgroundColor: v.count ? red : "#47abcf",
-                      opacity: v.count
-                        ? 1
-                        : 0.23 + 0.72 / (1 + Math.abs(v.max)),
+                      height: 11,
+                      borderRadius: 2,
+                      backgroundColor: b.alert ? red : "#435774",
+                      opacity: Math.floor(cursor / 15) === i ? 1 : 0.72,
                     }}
                   />
                 </Pressable>
               ))}
             </View>
-            <T s={11} c={muted}>
-              Ô đỏ có cảnh báo. Chọn một ô để xem phút gần ngưỡng nhất hoặc vượt
-              ngưỡng cao nhất.
+            <T s={11} c={muted} style={{ lineHeight: 17 }}>
+              Chọn một khoảng để xem độ lệch cao nhất. Màu đỏ đánh dấu khoảng có
+              cảnh báo.
             </T>
           </View>
-          <View style={{ ...spread, flexWrap: "wrap", gap: 6 }}>
+        </View>
+        <View
+          style={{
+            ...(!stack ? { width: "31%", minWidth: 252 } : {}),
+            gap: 15,
+            padding: compact ? 12 : 16,
+            backgroundColor: bg,
+            borderRadius: 10,
+            justifyContent: "space-between",
+          }}
+        >
+          <View style={spread}>
+            <View style={{ ...row, gap: 6 }}>
+              <Clock size={15} color={muted} />
+              <T c={muted} s={12}>
+                Thời điểm
+              </T>
+            </View>
             <View style={row}>
-              <B label="Phút trước" on={() => setIndex(Math.max(0, index - 1))}>
-                <ChevronLeft size={18} color={index ? white : muted} />
+              <B
+                label="Phút trước"
+                on={() => setIndex(Math.max(0, cursor - 1))}
+              >
+                <ChevronLeft size={17} color={cursor ? white : muted} />
               </B>
-              <T f="bold">{p.time}</T>
+              <T f="bold" s={16}>
+                {p.time}
+              </T>
               <B
                 label="Phút sau"
-                on={() => setIndex(Math.min(last, index + 1))}
+                on={() => setIndex(Math.min(last, cursor + 1))}
               >
                 <ChevronRight
-                  size={18}
-                  color={index === last ? muted : white}
+                  size={17}
+                  color={cursor === last ? muted : white}
                 />
               </B>
             </View>
-            <B active={index === last} on={() => setIndex(last)}>
-              <T c={green} s={13}>
-                Đóng cửa {points[last].time}
-              </T>
-            </B>
           </View>
-        </View>
-        <View style={{ ...card, ...right, justifyContent: "space-between" }}>
-          <Heading icon={Clock} title={"Chi tiết lúc " + p.time} />
-          <View style={{ gap: 6 }}>
-            <T s={compact ? 26 : 31} f="heavy" c={p.alert ? red : white}>
+          <View style={{ gap: 4 }}>
+            <T s={12} c={muted}>
+              Độ lệch so với ngưỡng
+            </T>
+            <T f="heavy" s={27} c={p.alert ? red : white}>
               {signed(p.margin)}
             </T>
-            <T c={p.alert ? red : muted}>
+            <T s={12} c={p.alert ? red : green}>
               {p.alert ? "Vượt ngưỡng cảnh báo" : "Không vượt ngưỡng"}
             </T>
           </View>
-          <Pair name="Năng lượng" value={fmt(p.energy)} color={green} />
-          <Pair
-            name="Ngưỡng theo phút"
-            value={fmt(p.threshold)}
-            color={amber}
-          />
-          <T style={{ ...rule, lineHeight: 19 }} c={muted} s={12}>
-            Chênh lệch bằng năng lượng trừ ngưỡng tại phút đã chọn. Giá trị
-            dương kích hoạt cảnh báo.
-          </T>
-        </View>
-      </View>
-      {report.analysis && (
-        <View
-          style={{ ...card, borderLeftWidth: 3, borderLeftColor: "#82a8ff" }}
-        >
-          <Heading icon={ShieldCheck} title="Nhận định sau phiên">
-            <T c="#a6c2ff" s={13}>
-              GPT-OSS 120B
-            </T>
-          </Heading>
-          <View style={{ flexDirection: stack ? "column" : "row", gap: 16 }}>
-            {reportText(report)
-              .split(/\n\n+/)
-              .map((part, i) => (
-                <T
-                  key={i}
-                  style={{ lineHeight: 23, ...(stack ? {} : { flex: 1 }) }}
-                >
-                  {part}
+          <View style={{ ...rule, gap: 12 }}>
+            <Pair name="Năng lượng" value={fmt(p.energy)} color={green} />
+            <Pair name="Ngưỡng" value={fmt(p.threshold)} color={amber} />
+          </View>
+          <View style={{ ...rule, gap: 5 }}>
+            <B
+              label="Đến đỉnh"
+              on={() => setIndex(peak)}
+              active={cursor === peak}
+              style={spread}
+            >
+              <View style={{ ...row, gap: 6 }}>
+                <LocateFixed size={15} color={green} />
+                <T s={13} c={green}>
+                  Đến đỉnh
                 </T>
-              ))}
+              </View>
+              <T s={13} c={green}>
+                {points[peak].time}
+              </T>
+            </B>
+            <B
+              label="Đến đóng cửa"
+              on={() => setIndex(last)}
+              active={cursor === last}
+              style={spread}
+            >
+              <T s={13}>Đóng cửa</T>
+              <T s={13}>{points[last].time}</T>
+            </B>
           </View>
         </View>
-      )}
+      </View>
     </>
   );
 }

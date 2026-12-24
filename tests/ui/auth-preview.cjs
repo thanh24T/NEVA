@@ -9,8 +9,12 @@ const xyz =
 xyz?.setViewers(["NVDA"]);
 const accounts = require("../../server/accounts/accounts");
 const create = accounts.createAccounts;
+const testName="neva_test_"+require("node:crypto").randomUUID().replaceAll("-","");
+let preview;
 accounts.createAccounts = (...args) => {
-  const db = create(...args);
+  const db = preview = process.env.NEVA_TEST_MONGO
+    ? create(require("../../server/accounts/local-replica").uri.replace("/neva?","/"+testName+"?"))
+    : create(...args);
   return {
     ...db,
     handle: (req, res, key, user) =>
@@ -36,6 +40,7 @@ const server = require("../../server");
 accounts.createAccounts = create;
 const { once } = require("node:events");
 (async () => {
+  await preview.init();
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   const b = await chromium.launch({ channel: "chrome", headless: true });
@@ -61,6 +66,17 @@ const { once } = require("node:events");
     await page.route(origin + "/**", async (route) => {
       const req = route.request(),
         path = new URL(req.url()).pathname;
+      if (process.env.NEVA_TEST_EXITS && path === "/perp/NVDA/0")
+        return route.fulfill({
+          json: Array.from({ length: 40 }, (_, i) => ({
+            t: new Date(Date.now() - (40 - i) * 60000).toISOString(),
+            o: 100,
+            h: 102,
+            l: 98,
+            c: 100,
+            v: 5,
+          })),
+        });
       if (xyz && path.startsWith("/perp/")) {
         const [, , id, range] = path.split("/");
         if (!Object.hasOwn(xyz.current(), id))
@@ -228,23 +244,36 @@ const { once } = require("node:events");
       const report = require("../../.risk-cache/" + day + "/META.json");
       assert.equal(report.summary.day, day);
       await page.route("**/risk/jobs/latest/META", (route) =>
-        route.fulfill({ json: { report } }),
+        route.fulfill({
+          json: { report, mail: process.env.NEVA_PREVIEW_MAIL },
+        }),
       );
       await click("Rủi ro");
       await page.getByLabel("Chọn META", { exact: true }).click();
       const date = day.split("-").reverse().join("/") + " · Giờ New York";
-      for (const width of [390, 1360]) {
+      const checkBottom = async () => {
+        const [rail, panel] = await Promise.all(
+          ["risk-rail", "risk-report-panel"].map((id) =>
+            page.getByTestId(id).boundingBox(),
+          ),
+        );
+        const delta = Math.abs(rail.y + rail.height - panel.y - panel.height);
+        assert.ok(delta < 1, "Risk panels misaligned by " + delta + "px");
+        console.log("Risk panel bottom offset", delta);
+      };
+      for (const width of [320, 390, 920, 1150, 1536, 1360]) {
         await resize({ width, height: 900 });
         await page.getByText(date, { exact: true }).waitFor();
         await page.getByText("Tín hiệu trong phiên", { exact: true }).waitFor();
         assert.doesNotMatch(
           await page.locator("body").innerText(),
-          /Phút cảnh báo|\d+\s*\/\s*390\b/i,
+          /Phút cảnh báo|\d+\s*\/\s*390\b|Cả phiên vượt ngưỡng|Nhận định sau phiên|GPT-OSS 120B/i,
         );
         await page
-          .getByText("Phiên phân tích", { exact: true })
+          .getByText("Tín hiệu trong phiên", { exact: true })
           .scrollIntoViewIfNeeded();
         await page.waitForTimeout(450);
+        if (width >= 1150) await checkBottom();
         assert.equal(
           await page.evaluate(() => document.body.scrollWidth),
           width,
@@ -253,6 +282,22 @@ const { once } = require("node:events");
           path: ".expo/previews/preview-meta-" + width + ".png",
         });
       }
+      const points = report.points;
+      const peak = points.reduce((a, b) => (a.margin > b.margin ? a : b));
+      const checkPoint = async (pt) =>
+        page.getByText(pt.energy.toFixed(6), { exact: true }).first().waitFor();
+      await checkPoint(peak);
+      await page.getByLabel("Đến đóng cửa").click();
+      await checkPoint(points.at(-1));
+      await page.getByLabel("Phút trước").click();
+      await checkPoint(points.at(-2));
+      await page.getByLabel("Đến đỉnh").click();
+      await checkPoint(peak);
+      await click("Biểu đồ giá");
+      await page.getByText("Tải lại biểu đồ").waitFor();
+      await checkBottom();
+      await click("Tín hiệu phiên");
+      await checkPoint(peak);
       assert.deepEqual(errors, []);
       console.log("META date passed", date);
       return;
@@ -263,6 +308,60 @@ const { once } = require("node:events");
         timeout: 20000,
       });
     await click("Trade demo");
+    if (process.env.NEVA_TEST_EXITS) {
+      await resize({ width: 1440, height: 940 });
+      await click("Chốt lời / Cắt lỗ");
+      const frame = page.frameLocator(
+        'iframe[title="TradingView Lightweight Charts"]',
+      );
+      const tp = page.getByLabel("Giá TP", { exact: true });
+      await frame.locator("canvas").first().waitFor();
+      await click("Xu hướng");
+      await page.waitForTimeout(500);
+      await frame.locator("body").click({ position: { x: 90, y: 160 } });
+      await frame.locator("body").click({ position: { x: 340, y: 70 } });
+      const hasTrend = () =>
+        frame.locator("body").evaluate((body) =>
+          [...body.querySelectorAll("canvas")].some((c) => {
+            const pixels = c
+              .getContext("2d")
+              .getImageData(0, 0, c.width, c.height).data;
+            let count = 0;
+            for (let i = 0; i < pixels.length; i += 4)
+              if (
+                pixels[i] === 115 &&
+                pixels[i + 1] === 171 &&
+                pixels[i + 2] === 255
+              )
+                count++;
+            return count > 100;
+          }),
+        );
+      await page.waitForTimeout(300);
+      assert.ok(await hasTrend(), "missing trend line");
+      await click("Ngang");
+      await frame.locator("body").click({ position: { x: 90, y: 100 } });
+      assert.equal(await tp.inputValue(), "");
+      await tp.fill("103");
+      await page.getByLabel("Giá SL", { exact: true }).fill("97");
+      await page.screenshot({ path: ".expo/previews/exit-ticket.png" });
+      await click("Hoàn tác");
+      await click("Hoàn tác");
+      await click("Xem lại lệnh");
+      await click("Xác nhận mua");
+      await page.getByText("TP 103", { exact: true }).waitFor();
+      await resize({ width: 390, height: 844 });
+      await page.getByLabel("Chốt lời và cắt lỗ").scrollIntoViewIfNeeded();
+      await page.waitForTimeout(500);
+      await click("Chốt lời / Cắt lỗ");
+      await page.getByLabel("Giá SL", { exact: true }).fill("96");
+      await click("Lưu mức");
+      await page.getByText("SL 96", { exact: true }).waitFor();
+      assert.equal(await page.evaluate(() => document.body.scrollWidth), 390);
+      assert.deepEqual(errors, []);
+      console.log("Chart tools, separate TP/SL ticket and mobile edit passed");
+      return;
+    }
     if (xyz) {
       const candles = await (await chart).json();
       assert.ok(candles.length > 0);
@@ -434,6 +533,32 @@ const { once } = require("node:events");
       assert.equal(await page.getByText("Chưa có vị thế mở").count(), 0);
     };
     await checkHistory();
+    await click("Phân tích");
+    await page.getByText("33.3%", { exact: true }).waitFor();
+    await page.getByLabel("Chi tiết lệnh NVDA").nth(2).click();
+    await page.getByText("Số hợp đồng đã chốt").waitFor();
+    await page.getByLabel("Chọn mã phân tích").click();
+    await page.getByLabel("Lọc theo NVDA").click();
+    await page.getByLabel("Chọn mã phân tích").click();
+    await page.getByLabel("Lọc theo tất cả mã").click();
+    await click("7 ngày");
+    await click("Từng lệnh");
+    await page.getByLabel("Lần chốt trước").click();
+    await page.getByText(/^#2\s+NVDA Short$/).waitFor({ timeout: 3000 });
+    await click("Lũy kế");
+    for (const width of [320, 390, 1360]) {
+      await resize({ width, height: 850 });
+      await page
+        .getByText("Phân tích lệnh", { exact: true })
+        .scrollIntoViewIfNeeded();
+      await page.waitForTimeout(150);
+      assert.equal(await page.evaluate(() => document.body.scrollWidth), width);
+      await page.screenshot({
+        path: ".expo/previews/analysis-" + width + ".png",
+      });
+    }
+    await resize({ width: 320, height: 820 });
+    console.log("Trade analysis passed");
     await click("Vị thế (0)");
     await click("Lệnh khớp gần nhất");
     await checkHistory();
@@ -473,6 +598,50 @@ const { once } = require("node:events");
     await click("Danh mục");
     await checkHistory();
     console.log("History persisted after sign-in");
+    if (!xyz) {
+      // Another session trades while this browser stays on the portfolio.
+      const api = "http://127.0.0.1:" + server.address().port + "/api/";
+      const login = await page.request.post(api + "login", {
+        data: { email: "browser@example.org", phrase },
+      });
+      assert.equal(login.status(), 200);
+      const { token, version } = await login.json();
+      const headers = { authorization: "Bearer " + token };
+      const panel = page.getByTestId("allocation");
+      await panel.getByText("Short (3)").waitFor();
+      await panel.getByText("-50.00 USD").waitFor();
+      let current = version;
+      for (const [sign, qty, amount, percent] of [
+        [1, 1, "$5.00", "<0.01%"],
+        [1, 9, "$50.00", "0.05%"],
+        [-1, 6, "$20.00", "0.02%"],
+        [-1, 10, "$30.00", "0.03%"],
+        [1, 6, "$0.00", "0%"],
+      ]) {
+        const response = await page.request.post(api + "trade", {
+          headers,
+          data: {
+            id: "NVDA",
+            product: "xyz",
+            sign,
+            qty,
+            leverage: 20,
+            version: current,
+          },
+        });
+        assert.equal(response.status(), 200);
+        current = (await response.json()).version;
+        await panel.getByText(percent, { exact: true }).waitFor();
+        await panel.getByText(amount, { exact: true }).first().waitFor();
+        if (amount === "$30.00")
+          assert.ok((await panel.innerText()).includes("Short\n$30.00"));
+      }
+      await panel.getByText("Không có vị thế mở").waitFor();
+      await panel.getByText("Long (2)").waitFor();
+      await panel.getByText("Short (4)").waitFor();
+      await page.request.post(api + "logout", { headers, data: {} });
+      console.log("Cross-session allocation passed");
+    }
     await profile();
     await page.getByText("Đà Nẵng").first().waitFor();
     await page.getByLabel("Ẩn hoặc hiện số dư").click();
@@ -491,6 +660,13 @@ const { once } = require("node:events");
     xyz?.close();
     await b.close();
     server.close();
+    if(process.env.NEVA_TEST_MONGO){
+      const target=preview.resources.db;
+      assert.equal(target.databaseName,testName);
+      assert.match(testName,/^neva_test_[a-f0-9]{32}$/);
+      await target.dropDatabase();
+    }
+    await preview.close();
   }
 })().catch((e) => {
   console.error(e.stack.slice(0, 550));

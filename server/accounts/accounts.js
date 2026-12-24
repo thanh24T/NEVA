@@ -1,46 +1,61 @@
 const { stocks } = require("../../shared/instruments");
-const { DatabaseSync } = require("node:sqlite");
-const { settle } = require("../../shared/trading");
+const { settle, exitReason, freshPerp } = require("../../shared/trading");
 const { createAuth, hash } = require("./auth");
 const { fail, readBody } = require("./request");
-const { executeTrade } = require("./trade");
-const { createReportStore } = require("../risk/report-store");
+const { executeTrade, editExits } = require("./trade");
 const symbols = new Set(stocks.map((s) => s.id));
-function createAccounts(file) {
-  const db = new DatabaseSync(file);
-
-  db.exec(`PRAGMA busy_timeout=5000;
- CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY,email TEXT UNIQUE NOT NULL,salt TEXT NOT NULL,verifier TEXT NOT NULL,state TEXT NOT NULL);
- CREATE TABLE IF NOT EXISTS sessions(digest TEXT PRIMARY KEY,uid INTEGER REFERENCES users(id),expires INTEGER);
- CREATE TABLE IF NOT EXISTS reports(uid INTEGER REFERENCES users(id),symbol TEXT,day TEXT,PRIMARY KEY(uid,symbol,day));
- CREATE TABLE IF NOT EXISTS report_mail(uid INTEGER REFERENCES users(id),symbol TEXT,day TEXT,status TEXT,updated INTEGER,PRIMARY KEY(uid,symbol,day));`);
-  const stmt = (s) => db.prepare(s);
-  const reports = createReportStore(stmt);
-  const { current, view, authenticate } = createAuth(stmt);
+function createAccounts(uri) {
+  const store =
+    uri === ":memory:"
+      ? require("./memory").memoryStore()
+      : require("./mongo").mongoStore(uri);
+  const { current, view, authenticate } = createAuth(store);
+  const guards = new Map();
+  let nextSnapshot = 0;
+  function indexExits(uid, account) {
+    for (const [id, entries] of guards) {
+      entries.delete(uid);
+      if (!entries.size) guards.delete(id);
+    }
+    for (const [id, p] of Object.entries(account.positions)) {
+      if (!p.perp || !p.size || !(p.tp || p.sl)) continue;
+      if (!guards.has(id)) guards.set(id, new Map());
+      guards.get(id).set(uid, p);
+    }
+  }
   async function handle(req, res, key, user, quotes) {
     function send(data) {
       res.end(JSON.stringify(data));
     }
     try {
       if (key === "api/me" && req.method === "GET") return send(view(user));
+      if (
+        key.startsWith("api/activity/") &&
+        req.method === "GET" &&
+        store.activity
+      )
+        return send(
+          await store.activity(user.id, key.slice("api/activity/".length)),
+        );
+      if (key === "api/drawings" && store.drawings) {
+        const { symbol, r, shapes } = await readBody(req, 32768);
+        return send(await store.drawings(user.id, symbol, r, shapes));
+      }
       const data = await readBody(req);
       if (key === "api/register" || key === "api/login") {
         return send(await authenticate(key, data, req.socket.remoteAddress));
       }
       const token = req.headers.authorization?.slice(7);
-      user = current(token);
+      user = await current(token);
       if (!user) fail(401, "Phiên đăng nhập đã hết hạn.");
       if (key === "api/revoke-others") {
-        const result = stmt(
-          "DELETE FROM sessions WHERE uid=? AND digest<>?",
-        ).run(user.id, hash(token));
-        return send({ revoked: result.changes });
+        return send({ revoked: await store.revoke(user.id, hash(token)) });
       }
       if (key === "api/logout") {
-        stmt("DELETE FROM sessions WHERE digest=?").run(hash(token));
+        await store.logout(hash(token));
         return send({ ok: true });
       }
-      const state = JSON.parse(user.state),
+      const state = user.state,
         { id } = data;
 
       const watchable =
@@ -50,6 +65,7 @@ function createAccounts(file) {
       if (
         key !== "api/profile" &&
         key !== "api/trade" &&
+        key !== "api/exits" &&
         !watchable &&
         !symbols.has(id)
       )
@@ -89,12 +105,14 @@ function createAccounts(file) {
           : [...state.watch, id];
       } else if (key === "api/trade") {
         state.account = executeTrade(state.account, data, quotes);
+      } else if (key === "api/exits") {
+        editExits(state.account, data, quotes());
       } else fail(404, "Không hỗ trợ thao tác này.");
       state.version++;
-      stmt("UPDATE users SET state=? WHERE id=?").run(
-        JSON.stringify(state),
-        user.id,
-      );
+      if (!(await store.save(user.id, state, key.slice(4), quotes?.())))
+        fail(409, "Dữ liệu đã thay đổi. Kiểm tra lại tài khoản.");
+      if (key === "api/trade" || key === "api/exits")
+        indexExits(user.id, state.account);
       send(state);
     } catch (e) {
       res.statusCode = e.status || 500;
@@ -104,32 +122,66 @@ function createAccounts(file) {
     }
   }
   return {
-    settlePerps(quotes, ready = true) {
+    crossed(id, q) {
+      const entries = guards.get(id);
+      if (!entries || !freshPerp(q)) return false;
+      for (const pos of entries.values()) if (exitReason(pos, q)) return true;
+      return false;
+    },
+    async settlePerps(quotes, ready = true) {
       const held = new Set();
-      const rows = stmt(
-        `SELECT id,state FROM users WHERE json_extract(state,'$.account.positions') LIKE '%"perp":true%'`,
-      ).all();
+      const rows = await store.positions();
+      const capture =
+        ready && Date.now() >= nextSnapshot && rows.length && store.ledger;
+      if (capture) nextSnapshot = Date.now() + 60000;
       for (const row of rows) {
-        const state = JSON.parse(row.state),
+        const state = row.state,
           previous = state.account;
         const next = ready ? settle(previous, quotes) : previous;
+
         for (const [id, p] of Object.entries(next.positions))
           if (p.size && p.perp) held.add(id);
         if (next !== previous) {
           state.account = next;
           state.version++;
-          stmt("UPDATE users SET state=? WHERE id=?").run(
-            JSON.stringify(state),
-            row.id,
+          if (
+            !(await store.save(row._id, state, "settlement", { perps: quotes }))
+          )
+            continue;
+        } else if (capture)
+          await store.ledger.snapshot(
+            row._id,
+            previous,
+            state.version,
+            { perps: quotes },
+            "minute",
           );
-        }
+        indexExits(row._id, next);
       }
       return [...held];
     },
     current,
+    resources: store,
+    latestReport: store.latestReport,
+    job: store.job,
+    getJob: store.getJob,
     handle,
-    close: () => db.close(),
-    ...reports,
+    init: store.init,
+    close: store.close,
+    valid: (token) =>
+      typeof token === "string" &&
+      /^[a-f0-9]{64}$/.test(token) &&
+      store.valid(hash(token)),
+    remember: store.remember,
+    latest: store.latest,
+    claimMail: store.claimMail,
+    finishMail: store.finishMail,
+    async mailState(...key) {
+      const row = await store.mailState(...key);
+      return row?.status === "sending" && row.updated < Date.now() - 120000
+        ? "failed"
+        : row?.status;
+    },
   };
 }
 module.exports = { createAccounts };

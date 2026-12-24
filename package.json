@@ -4,6 +4,8 @@
   "description": "",
   "main": "index.js",
   "scripts": {
+    "migrate:mongo": "node --env-file-if-exists=.env scripts/migrate-mongo.cjs",
+    "migrate:ledger": "node --env-file-if-exists=.env scripts/restructure-mongo.cjs",
     "test": "node --test",
     "test:risk": "python -B -m unittest discover -s AI_MODEL",
     "test:chart": "node tests/ui/check-mobile-chart.cjs",
@@ -28,6 +30,7 @@
     "expo-font": "^14.0.12",
     "lightweight-charts": "^5.4.0",
     "lucide-react-native": "^1.93.0",
+    "mongodb": "^6.22.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
     "react-native": "^0.81.5",

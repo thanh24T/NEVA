@@ -27,6 +27,60 @@ const {
 } = require("../shared/trading");
 const { perpBars } = require("../shared/candles");
 const initial = { cash: 100000, positions: {}, history: [] };
+test("BBO updates the inside quote, late depth cannot overwrite it, trades update the chart independently of mark", () => {
+  const qs = quote(100, 10000);
+  const coin = "xyz:META",
+    q = qs.META;
+  ingestPerp(qs, {
+    channel: "bbo",
+    data: {
+      coin,
+      time: 12000,
+      bbo: [
+        { px: "101", sz: 2 },
+        { px: "102", sz: 3 },
+      ],
+    },
+  });
+  ingestPerp(qs, {
+    channel: "l2Book",
+    data: {
+      coin,
+      time: 11000,
+      levels: [
+        [{ px: 99, sz: 5 }],
+        [
+          { px: 100, sz: 2 },
+          { px: 103, sz: 1 },
+        ],
+      ],
+    },
+  });
+  assert.equal(q.bid, 101);
+  assert.equal(q.ask, 102);
+  assert.deepEqual(
+    q.book[1].map((x) => x.price),
+    [102, 103],
+  );
+  ingestPerp(qs, {
+    channel: "trades",
+    data: [
+      { coin, time: 13000, px: "101.5" },
+      { coin, time: 11000, px: "99" },
+    ],
+  });
+  assert.equal(q.last, 101.5);
+  assert.equal(q.p, 100);
+  const { livePerpBars } = require("../shared/candles");
+  const first = [
+    { t: new Date(0).toISOString(), o: 100, h: 101, l: 99, c: 100, v: 7 },
+  ];
+  const next = livePerpBars(first, 0, q);
+  assert.equal(next[0].c, 101.5);
+  assert.equal(next[0].h, 101.5);
+  assert.equal(next[0].v, 7);
+  assert.equal(livePerpBars(next, 0, q), next);
+});
 function quote(p, now) {
   const quotes = {};
   ingestPerp(

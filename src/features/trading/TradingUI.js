@@ -1,5 +1,5 @@
 import React from "react";
-import { View } from "react-native";
+import { View, useWindowDimensions } from "react-native";
 import { T, B, row, spread, box, white, muted, border } from "../../ui";
 import { money, green } from "../../ui/format";
 
@@ -35,9 +35,17 @@ function Pair({ name, value, color = white }) {
   );
 }
 function Tabs({ labels, tab, on }) {
+  const small = useWindowDimensions().width < 420 && labels.length > 3;
   return (
     <View
-      style={{ ...row, gap: 18, borderBottomWidth: 1, borderColor: border }}
+      style={{
+        ...row,
+        gap: small ? 4 : 18,
+        justifyContent: small ? "space-between" : "flex-start",
+        flexWrap: "wrap",
+        borderBottomWidth: 1,
+        borderColor: border,
+      }}
     >
       {labels.map((name, i) => (
         <B
@@ -52,7 +60,7 @@ function Tabs({ labels, tab, on }) {
           }}
           on={() => on(i)}
         >
-          <T f="bold" s={14} c={i === tab ? green : muted}>
+          <T f="bold" s={small ? 12 : 14} c={i === tab ? green : muted}>
             {name}
           </T>
         </B>

@@ -4,6 +4,7 @@ const {
   execution,
   freshPerp,
   liquidation,
+  validateExits,
 } = require("../../shared/trading");
 function executeTrade(account, data, quotes) {
   const { id } = data;
@@ -51,6 +52,12 @@ function executeTrade(account, data, quotes) {
       !legacy,
     );
     const pos = next.positions[id];
+    if (data.exits !== undefined || (pos.perp && (pos.tp || pos.sl))) {
+      Object.assign(
+        pos,
+        validateExits(pos, q, data.exits === undefined ? pos : data.exits),
+      );
+    }
     if (pos.perp && (q.p - liquidation(pos)) * pos.size <= 0)
       throw Error("Giá đánh dấu đã chạm ngưỡng thanh lý. Hãy giảm đòn bẩy.");
     return next;
@@ -58,4 +65,23 @@ function executeTrade(account, data, quotes) {
     fail(400, e.message);
   }
 }
-module.exports = { executeTrade };
+function editExits(account, data, feed) {
+  const { id, exits } = data;
+  const pos =
+    typeof id === "string" &&
+    Object.hasOwn(account.positions, id) &&
+    account.positions[id];
+  if (!pos?.perp || !pos.size) fail(409, "Vị thế đã thay đổi.");
+  const q = feed?.perps?.[id];
+  if (
+    (exits?.tp != null || exits?.sl != null) &&
+    (!feed?.xyzReady || !freshPerp(q))
+  )
+    fail(409, "Đang chờ báo giá mới.");
+  try {
+    Object.assign(pos, validateExits(pos, q, exits));
+  } catch (e) {
+    fail(400, e.message);
+  }
+}
+module.exports = { executeTrade, editExits };

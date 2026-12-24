@@ -31,7 +31,8 @@ export default function CloseNotice({ fill, mobile, dismiss }) {
     >
       <View style={spread}>
         <T f="bold" s={14}>
-          {fill.id} · {fill.partial ? "Đã giảm vị thế" : "Đã đóng vị thế"}
+          {fill.id} ·{" "}
+          {fill.kind || (fill.partial ? "Đã giảm vị thế" : "Đã đóng vị thế")}
         </T>
         <B label="Ẩn kết quả" on={dismiss} style={{ padding: 4 }}>
           <X size={18} color={muted} />

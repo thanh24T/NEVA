@@ -51,6 +51,44 @@ const { chromium } = require("playwright-core");
         "Missing chart pixels",
       );
       console.log({ line, greenPixels });
+      const labels = await p.evaluate(async () => {
+        const ctx = CanvasRenderingContext2D.prototype;
+        const original = ctx.fillText;
+        const seen = new Set();
+        ctx.fillText = function (text, ...args) {
+          seen.add(String(text));
+          return original.call(this, text, ...args);
+        };
+        try {
+          const frames = [];
+          for (const [quoteSide, quote] of [
+            ["Ask", 39.25],
+            ["Ask", 39.55],
+            ["Bid", 39.31],
+            ["Bid", null],
+          ]) {
+            seen.clear();
+            window.draw({ type: "neva-quote", quoteSide, quote });
+            await new Promise((resolve) =>
+              requestAnimationFrame(() => requestAnimationFrame(resolve)),
+            );
+            frames.push([...seen].join(" "));
+          }
+          return frames;
+        } finally {
+          ctx.fillText = original;
+        }
+      });
+      for (const [i, expected] of [
+        "39.25",
+        "39.55",
+        "39.31",
+        "40.50",
+      ].entries())
+        require("node:assert/strict").ok(
+          labels[i].includes(expected),
+          labels[i],
+        );
     }
   } finally {
     await browser.close();

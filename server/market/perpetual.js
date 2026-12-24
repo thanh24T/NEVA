@@ -35,6 +35,23 @@ async function candles(id, r) {
   return data;
 }
 function ingestPerp(quotes, { channel, data }, now = Date.now()) {
+  if (channel === "trades" && Array.isArray(data)) {
+    for (const trade of data) {
+      const id = trade.coin?.startsWith("xyz:") && trade.coin.slice(4);
+      if (
+        !id ||
+        !Object.hasOwn(quotes, id) ||
+        !(+trade.px > 0) ||
+        !Number.isFinite(trade.time)
+      )
+        continue;
+      const q = quotes[id];
+      if (trade.time < (q.lastTime || 0)) continue;
+      q.last = +trade.px;
+      q.lastTime = trade.time;
+    }
+    return;
+  }
   const coin = data?.coin || data?.s;
   if (typeof coin !== "string" || !coin.startsWith("xyz:")) return;
   const id = coin.slice(4);
@@ -52,7 +69,32 @@ function ingestPerp(quotes, { channel, data }, now = Date.now()) {
       oi: +c.openInterest,
       time: new Date(now).toISOString(),
     });
-  } else if (channel === "l2Book" && !(Date.parse(q.quoteTime) > data.time)) {
+  } else if (channel === "bbo" && !(Date.parse(q.quoteTime) > data.time)) {
+    const levels = data.bbo.map((l) => ({ price: +l?.px, size: +l?.sz }));
+    const [bid, ask] = levels.map((l) => l.price);
+    if (!(bid > 0 && ask >= bid && levels.every((l) => l.size > 0))) {
+      delete q.bid;
+      delete q.ask;
+      delete q.book;
+      q.quoteTime = new Date(data.time).toISOString();
+      return;
+    }
+    // Only the inside prices are authoritative on this channel.
+    q.bid = bid;
+    q.ask = ask;
+    q.quoteTime = new Date(data.time).toISOString();
+    q.book = levels.map((top, i) => [
+      top,
+      ...(q.book?.[i] || [])
+        .filter((l) => (i ? l.price > top.price : l.price < top.price))
+        .slice(0, 5),
+    ]);
+  } else if (channel === "l2Book" && !(q.bookTime > data.time)) {
+    q.bookTime = data.time;
+    const newer = Date.parse(q.quoteTime) > data.time;
+    const inside = newer && q.book?.map((side) => side[0]);
+    if (newer && !inside) return;
+    const time = Date.parse(q.quoteTime);
     const [bid, ask] = data.levels.map((row) => Number(row[0]?.px) || 0);
     Object.assign(q, {
       bid,
@@ -65,6 +107,15 @@ function ingestPerp(quotes, { channel, data }, now = Date.now()) {
       ),
       quoteTime: new Date(data.time).toISOString(),
     });
+    if (inside)
+      ingestPerp(quotes, {
+        channel: "bbo",
+        data: {
+          coin,
+          time,
+          bbo: inside.map((l) => ({ px: l.price, sz: l.size })),
+        },
+      });
   } else if (
     channel === "candle" &&
     data.i === "1m" &&
@@ -90,11 +141,12 @@ function activeUniverse(payload) {
   });
   return active;
 }
-function startPerps() {
+function startPerps(onTick) {
   const quotes = Object.create(null);
   let viewers = [],
     held = [],
     subscribed = new Set();
+  let notify;
   let ws,
     retry,
     refreshTimer,
@@ -107,7 +159,13 @@ function startPerps() {
       [...viewers, ...held].filter((id) => Object.hasOwn(quotes, id)),
     );
     function change(id, method) {
-      for (const type of ["activeAssetCtx", "l2Book", "candle"]) {
+      for (const type of [
+        "activeAssetCtx",
+        "l2Book",
+        "candle",
+        "trades",
+        "bbo",
+      ]) {
         ws.send(
           JSON.stringify({
             method,
@@ -174,9 +232,13 @@ function startPerps() {
         const packet = JSON.parse(raw);
         received = Date.now();
         backoff = 1000;
-        const coin = packet.data?.coin || packet.data?.s;
-        if (typeof coin === "string" && subscribed.has(coin.slice(4)))
+        const coin =
+          packet.data?.coin || packet.data?.s || packet.data?.[0]?.coin;
+        if (typeof coin === "string" && subscribed.has(coin.slice(4))) {
           ingestPerp(quotes, packet);
+          onTick?.(coin.slice(4), quotes[coin.slice(4)]);
+          notify?.(coin.slice(4));
+        }
         if (packet.channel === "error")
           console.warn(
             "XYZ rejected subscription:",
@@ -193,6 +255,7 @@ function startPerps() {
         if (quotes[id]) {
           delete quotes[id].quoteTime;
           delete quotes[id].book;
+          delete quotes[id].bookTime;
           delete quotes[id].bid;
           delete quotes[id].ask;
         }
@@ -206,6 +269,9 @@ function startPerps() {
   refresh();
   connect();
   return {
+    onQuote(fn) {
+      notify = fn;
+    },
     current: () => quotes,
     ready: () => Date.now() - lastSync < 180000,
     setViewers(ids) {

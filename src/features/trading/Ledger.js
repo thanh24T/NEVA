@@ -5,6 +5,7 @@ import { ArrowUpRight, ArrowRight, Layers } from "lucide-react-native";
 import { T, B, Logo, row, spread, bg, white, muted, tint } from "../../ui";
 import { money, tone, green } from "../../ui/format";
 import { surface, rule, usd, signed, count, Stat, Tabs } from "./TradingUI";
+import TradeAnalysis from "./TradeAnalysis";
 
 function Ledger({
   positions,
@@ -58,6 +59,24 @@ function Ledger({
       textAlign: i ? "right" : "left",
     };
   }
+  const tabs = (
+    <Tabs
+      labels={[
+        "Vị thế (" + positions.length + ")",
+        "Lịch sử",
+        ...(portfolio ? ["Theo dõi", "Phân tích"] : []),
+      ]}
+      tab={tab}
+      on={change}
+    />
+  );
+  if (tab === 3)
+    return (
+      <View style={{ ...surface, flex: mobile ? undefined : 1 }}>
+        {tabs}
+        <TradeAnalysis account={account} open={open} />
+      </View>
+    );
   return (
     <View
       style={{
@@ -68,15 +87,7 @@ function Ledger({
         flex: portfolio && !mobile ? 1 : undefined,
       }}
     >
-      <Tabs
-        labels={[
-          "Vị thế (" + positions.length + ")",
-          "Lịch sử",
-          ...(portfolio ? ["Theo dõi"] : []),
-        ]}
-        tab={tab}
-        on={change}
-      />
+      {tabs}
       {portfolio && tab === 0 && latest && (
         <B
           on={() => change(1)}

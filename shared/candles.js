@@ -62,4 +62,38 @@ function perpBars(bars, r, candle) {
     },
   ];
 }
-module.exports = { updateBars, perpBars };
+function livePerpBars(bars, r, q) {
+  if (!q || !bars.length) return bars;
+  const next = perpBars(bars, r, q.candle);
+  const last = next.at(-1),
+    old = bars.at(-1);
+  let tail = last;
+  if (q.last > 0 && q.lastTime >= Date.parse(last.t)) {
+    const span = [1, 30, 120, 1440, 1440][r] * 60000;
+    const t = Math.floor(q.lastTime / span) * span;
+    if (t > Date.parse(last.t)) {
+      return perpBars(next, r, {
+        t: new Date(t).toISOString(),
+        o: q.last,
+        h: q.last,
+        l: q.last,
+        c: q.last,
+        v: 0,
+      });
+    }
+    // Trade prints update the price immediately. Volume comes from candles only.
+    tail = {
+      ...last,
+      c: q.last,
+      h: Math.max(last.h, q.last),
+      l: Math.min(last.l, q.last),
+    };
+  }
+  if (
+    tail.t === old.t &&
+    ["o", "h", "l", "c", "v"].every((k) => tail[k] === old[k])
+  )
+    return bars;
+  return tail === last ? next : [...next.slice(0, -1), tail];
+}
+module.exports = { updateBars, perpBars, livePerpBars };

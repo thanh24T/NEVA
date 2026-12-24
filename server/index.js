@@ -2,13 +2,23 @@ const projectRoot = require("./paths");
 const http = require("node:http");
 const path = require("node:path");
 const accounts = require("./accounts/accounts").createAccounts(
-  process.env.NEVA_DATABASE || path.join(projectRoot, ".neva.sqlite"),
+  process.env.NEVA_DATABASE === ":memory:"
+    ? ":memory:"
+    : process.env.MONGODB_URI,
 );
 let stream;
+let lan;
 const { get, load, symbols } = require("./market/market-data");
 const { startPerps } = require("./market/perpetual");
 const assets = require("./market/asset-catalog");
 const localWeb = require.main === module && process.argv.includes("--web");
+function persist(method, ...args) {
+  const store = accounts.resources;
+  if (store?.[method])
+    store[method](...args).catch((e) =>
+      console.warn("MongoDB", method, e.code),
+    );
+}
 const server = http.createServer(async (req, res) => {
   if (localWeb && req.method === "GET") {
     const pathname = req.url.split("?")[0];
@@ -41,9 +51,11 @@ const server = http.createServer(async (req, res) => {
     origin !== process.env.NEVA_PUBLIC_ORIGIN &&
     !/^http:\/\/(localhost|127\.0\.0\.1):(8081|8082|8787)$/.test(origin) &&
     !(
-      process.env.NEVA_LAN_IP &&
+      (lan?.address() || (!localWeb && process.env.NEVA_LAN_IP)) &&
       [8081, 8082, 8787].some(
-        (port) => origin === "http://" + process.env.NEVA_LAN_IP + ":" + port,
+        (port) =>
+          origin ===
+          "http://" + (lan?.address() || process.env.NEVA_LAN_IP) + ":" + port,
       )
     )
   )
@@ -55,7 +67,17 @@ const server = http.createServer(async (req, res) => {
   res.setHeader("Content-Type", "application/json");
   if (req.method === "OPTIONS") return res.writeHead(204).end();
   const key = req.url.slice(1);
-  const user = accounts.current(req.headers.authorization?.slice(7));
+  let user;
+  try {
+    user = await accounts.current(
+      req.headers.authorization?.slice(7),
+      key === "api/me",
+    );
+  } catch {
+    return res
+      .writeHead(503)
+      .end(JSON.stringify({ message: "Không kết nối được MongoDB." }));
+  }
   if (!user && !["api/register", "api/login"].includes(key))
     return res
       .writeHead(401)
@@ -70,13 +92,13 @@ const server = http.createServer(async (req, res) => {
       symbols.slice(0, 12),
       user,
       accounts,
-    );
+    ).catch(() => res.writeHead(503).end("{}"));
   if (req.method !== "GET") return res.writeHead(405).end("{}");
   if (key === "equities") {
     try {
-      return res.end(
-        JSON.stringify(Array.from((await assets.catalog()).values())),
-      );
+      const equities = Array.from((await assets.catalog()).values());
+      persist("instruments", "IEX", equities);
+      return res.end(JSON.stringify(equities));
     } catch {
       return res.writeHead(503).end("{}");
     }
@@ -88,6 +110,8 @@ const server = http.createServer(async (req, res) => {
         key === "news"
           ? await news.latest()
           : await news.translation(key.slice(5));
+      if (key === "news") persist("news", data.items);
+      else persist("translation", key.slice(5), data.text);
       return res.end(JSON.stringify(data));
     } catch {
       return res.writeHead(503).end("{}");
@@ -99,7 +123,9 @@ const server = http.createServer(async (req, res) => {
     if (!Object.hasOwn(feed.perps, key.split("/")[1]))
       return res.writeHead(404).end("{}");
     try {
-      return res.end(JSON.stringify(await get(key)));
+      const bars = await get(key);
+      persist("candles", "XYZ", key.split("/")[1], Number(key.at(-1)), bars);
+      return res.end(JSON.stringify(bars));
     } catch {
       return res.writeHead(502).end("{}");
     }
@@ -116,51 +142,78 @@ const server = http.createServer(async (req, res) => {
   try {
     if (chartRoute && !(await assets.supported(chartRoute[1])))
       return res.writeHead(404).end("{}");
-    res.end(JSON.stringify(await get(key)));
+    const result = await get(key);
+    if (chartRoute)
+      persist("candles", "IEX", chartRoute[1], Number(key.at(-1)), result);
+    res.end(JSON.stringify(result));
   } catch (e) {
     console.warn(e.message);
     res.writeHead(502).end("{}");
   }
 });
-if (require.main === module) {
-  const perps = startPerps();
-  const settlement = setInterval(
-    () =>
-      perps.setPositions(accounts.settlePerps(perps.current(), perps.ready())),
-    1000,
-  );
+async function start() {
+  await accounts.init();
+  console.log("NEVA MongoDB connected");
+  const perps = startPerps((id, q) => {
+    if (accounts.crossed(id, q) && perps.ready()) settlePositions(id, { ...q });
+  });
+  let queue = Promise.resolve();
+  function settlePositions(id, quote) {
+    queue = queue
+      .then(async () => {
+        if (id && !accounts.crossed(id, quote)) return;
+        const quotes = id
+          ? { ...perps.current(), [id]: quote }
+          : perps.current();
+        perps.setPositions(await accounts.settlePerps(quotes, perps.ready()));
+      })
+      .catch(() => console.error("NEVA settlement failed"));
+    return queue;
+  }
+  await settlePositions();
+  const settlement = setInterval(settlePositions, 1000);
+  const marketTimer = setInterval(() => {
+    if (perps.ready())
+      persist(
+        "instruments",
+        "XYZ",
+        Object.keys(perps.current()).map((id) => ({ id })),
+      );
+  }, 10000);
   server.on("close", () => {
     clearInterval(settlement);
+    clearInterval(marketTimer);
     perps.close();
+    queue.finally(() => accounts.close());
   });
   stream = require("./market/stream").attachStream(
     server,
     load,
     undefined,
-    (token) => !!accounts.current(token),
+    accounts.valid,
     perps,
   );
-  if (localWeb && process.env.NEVA_LAN_IP) {
-    const lan = http.createServer((req, res) =>
-      server.emit("request", req, res),
-    );
-    lan.on("upgrade", (req, socket, head) =>
-      server.emit("upgrade", req, socket, head),
-    );
-    lan.on("error", (error) => {
-      console.error(
-        "NEVA LAN:",
-        error.code,
-        "Check NEVA_LAN_IP in .env.mobile.local",
-      );
-    });
-    lan.listen(8787, process.env.NEVA_LAN_IP);
-  }
   const port = Number(process.env.PORT || 8787);
+  if (
+    localWeb &&
+    !process.env.NEVA_BIND_HOST &&
+    (process.env.NEVA_AUTO_LAN === "1" || process.env.NEVA_LAN_IP)
+  )
+    lan = require("./lan").followLan(server, port);
   server.listen(
     port,
     process.env.NEVA_BIND_HOST || (localWeb ? "127.0.0.1" : undefined),
     () => console.log("Neva market API :" + port),
   );
 }
+if (require.main === module)
+  start().catch(async (e) => {
+    console.error(
+      "NEVA startup failed. Check MongoDB connection.",
+      e.name,
+      e.code,
+    );
+    await accounts.close();
+    process.exit(1);
+  });
 module.exports = server;

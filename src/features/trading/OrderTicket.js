@@ -22,8 +22,10 @@ import {
 } from "../../ui";
 import { tone, green, red } from "../../ui/format";
 import { surface, rule, usd, signed, count, amber, Pair } from "./TradingUI";
+import { ExitLevels } from "./ExitLevels";
 
 function Ticket({
+  exits,
   deskWeb,
   a,
   side,
@@ -254,6 +256,7 @@ function Ticket({
           )
         )}
       </View>
+      {a.perp && <ExitLevels model={exits} />}
       <View
         style={{ ...rule, gap: deskWeb ? 6 : 9, paddingTop: deskWeb ? 8 : 12 }}
       >

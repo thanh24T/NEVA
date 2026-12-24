@@ -5,8 +5,9 @@ import { Activity } from "lucide-react-native";
 import { T, B, row, spread, muted, border } from "../../ui";
 import { green, red } from "../../ui/format";
 import { getPriceHistory } from "../../api/risk";
-import { card, Heading, money, pct } from "./RiskUI";
+import { Heading, money, pct } from "./RiskUI";
 export default function PriceStudy({ asset, compact }) {
+  const [revision, retry] = useState(0);
   const [period, change] = useState(3),
     [series, set] = useState(null),
     [w, size] = useState(0);
@@ -21,7 +22,7 @@ export default function PriceStudy({ asset, compact }) {
         if (!abort.signal.aborted) set([]);
       });
     return () => abort.abort();
-  }, [asset.id, period]);
+  }, [asset.id, period, revision]);
   const bars = series || [],
     n = bars.length,
     h = compact ? 214 : 285;
@@ -31,7 +32,7 @@ export default function PriceStudy({ asset, compact }) {
   const step = (w - 57) / n,
     y = (v) => 10 + ((top - v) * (h - 78)) / (top - bottom || 1);
   return (
-    <View style={card}>
+    <View style={{ gap: 12 }}>
       <Heading icon={Activity} title="Giá và khối lượng">
         <View style={row}>
           {[
@@ -49,7 +50,7 @@ export default function PriceStudy({ asset, compact }) {
       </Heading>
       <View
         onLayout={(e) => size(e.nativeEvent.layout.width)}
-        style={{ height: h, justifyContent: "center" }}
+        style={{ height: h, justifyContent: "center", alignItems: "center" }}
       >
         {n && w > 60 ? (
           <Svg width={w} height={h}>
@@ -92,7 +93,7 @@ export default function PriceStudy({ asset, compact }) {
                     opacity={0.56}
                     strokeWidth={step * 0.72}
                   />
-                  {i % Math.ceil(n / (compact ? 4 : 7)) === 0 && (
+                  {x < w - 90 && i % Math.ceil(n / (compact ? 4 : 7)) === 0 && (
                     <Label x={x} y={h - 3} fill={muted} fontSize={10}>
                       {b.t.slice(5, 10).split("-").reverse().join("/")}
                     </Label>
@@ -102,9 +103,16 @@ export default function PriceStudy({ asset, compact }) {
             })}
           </Svg>
         ) : (
-          <T c={muted}>
-            {series ? "Chưa có dữ liệu giá IEX" : "Đang tải biểu đồ…"}
-          </T>
+          <View style={{ gap: 10, alignItems: "center" }}>
+            <T c={muted}>
+              {series ? "Chưa có dữ liệu giá IEX" : "Đang tải biểu đồ…"}
+            </T>
+            {series && (
+              <B active on={() => retry((v) => v + 1)}>
+                <T c={green}>Tải lại biểu đồ</T>
+              </B>
+            )}
+          </View>
         )}
       </View>
       {n > 0 && (

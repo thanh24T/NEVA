@@ -11,6 +11,7 @@ chart-runtime.js
 __pycache__/
 
 .neva.sqlite*
+.neva-mongo/
 
 /preview*.svg
 /preview*.html

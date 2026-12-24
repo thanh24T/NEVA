@@ -1,140 +1,181 @@
 import React, { useState } from "react";
-import { View, Platform } from "react-native";
-import Svg, { Path, Circle, Text as Label } from "react-native-svg";
-import { white, muted, border } from "../../ui";
+import { View, Pressable, Platform } from "react-native";
+import Svg, {
+  Path,
+  Circle,
+  Rect,
+  Text as Label,
+  Defs,
+  ClipPath,
+} from "react-native-svg";
+import { white, muted, border, bg } from "../../ui";
 import { green, red } from "../../ui/format";
 import { amber } from "./RiskUI";
+
 export default function Plot({ points, index, setIndex, compact }) {
   const [w, resize] = useState(0);
-  const h = compact ? 202 : 260,
-    W = w - 43,
-    H = h - 42;
-  const hi = Math.ceil(
+  const h = compact ? 214 : 249,
+    left = 19,
+    right = w - 35,
+    bottom = h - 27,
+    top = 28;
+  const high = Math.ceil(
     Math.max(...points.map((p) => Math.max(p.energy, p.threshold))),
   );
-  const lo = Math.floor(
-    Math.min(...points.map((p) => Math.min(p.energy, p.threshold))),
+  const low = Math.min(
+    high - 1,
+    Math.floor(Math.min(...points.map((p) => Math.min(p.energy, p.threshold)))),
   );
-  const x = (i) => 12 + (i * W) / (points.length - 1),
-    y = (n) => 12 + (H * (hi - n)) / (hi - lo || 1);
+  const last = points.length - 1;
+  const x = (i) => left + (i * (right - left)) / Math.max(1, last);
+  const y = (n) => top + ((high - n) * (bottom - top)) / (high - low);
   const line = (k) =>
     points.map((p, i) => (i ? "L" : "M") + x(i) + " " + y(p[k])).join("");
-  const pick = (px) =>
-    setIndex(
-      Math.max(
-        0,
-        Math.min(
-          points.length - 1,
-          Math.round(((px - 12) / W) * (points.length - 1)),
-        ),
-      ),
-    );
-  const events =
-    Platform.OS === "web"
-      ? {
-          onClick: (e) =>
-            pick(e.clientX - e.currentTarget.getBoundingClientRect().left),
-        }
-      : { onTouchEnd: (e) => pick(e.nativeEvent.locationX) };
-  const p = points[index];
+  const energy = line("energy"),
+    threshold = line("threshold");
+  const p = points[index],
+    cx = x(index),
+    label = Math.min(right - 26, Math.max(left + 12, cx));
+  const gap = Math.ceil((last * 57) / Math.max(1, right - left));
+  const step = Math.max(60, Math.ceil(gap / 60) * 60);
+  const ticks = [0];
+  for (let i = step - 1; i < last - gap; i += step) ticks.push(i);
+  if (last) ticks.push(last);
+  const rows = (high - low) % 5 === 0 ? 5 : Math.min(6, high - low);
   return (
-    <View
+    <Pressable
+      accessibilityLabel="Chọn phút trên biểu đồ năng lượng"
       onLayout={(e) => resize(e.nativeEvent.layout.width)}
       style={{
         height: h,
         ...(Platform.OS === "web" ? { cursor: "crosshair" } : {}),
       }}
-      {...events}
+      onPress={(e) =>
+        setIndex(
+          Math.max(
+            0,
+            Math.min(
+              last,
+              Math.round(
+                ((e.nativeEvent.locationX - left) * last) / (right - left),
+              ),
+            ),
+          ),
+        )
+      }
     >
-      {W > 0 && (
-        <Svg width={w} height={h} pointerEvents="none">
-          {Array.from({ length: hi - lo + 1 }, (_, i) => hi - i).map((n) => (
-            <React.Fragment key={n}>
-              <Path
-                d={"M12 " + y(n) + "h" + W}
-                stroke={n === 0 ? "#40516a" : border}
-                strokeDasharray="4 4"
-              />
-              <Label
-                x={w - 3}
-                y={y(n) + 4}
-                textAnchor="end"
-                fill={muted}
-                fontSize={11}
-              >
-                {n}
-              </Label>
-            </React.Fragment>
-          ))}
-          {(compact
-            ? [0, 119, 239, 389]
-            : [0, 59, 119, 179, 239, 299, 359, 389]
-          )
-            .filter((i) => i < points.length)
-            .map((i) => (
-              <Label
-                key={i}
-                x={Math.max(17, x(i))}
-                y={h - 5}
-                textAnchor="middle"
-                fontSize={11}
-                fill={muted}
-              >
-                {points[i].time}
-              </Label>
-            ))}
-          <Path
-            d={
-              line("energy") +
-              points
-                .map((_, j) => points.length - 1 - j)
-                .map((i) => "L" + x(i) + " " + y(points[i].threshold))
-                .join("") +
-              "Z"
-            }
-            fill="#7d9cce"
-            opacity={0.12}
-          />
-          <Path
-            d={line("threshold")}
-            fill="none"
-            stroke={amber}
-            strokeWidth={1.6}
-            strokeLinejoin="round"
-          />
-          <Path
-            d={line("energy")}
-            fill="none"
-            stroke={green}
-            strokeWidth={2}
-            strokeLinejoin="round"
-          />
-          <Path
-            d={"M" + x(index) + " 6V" + (H + 14)}
-            stroke={white}
-            strokeDasharray="3 4"
-          />
-          {points.map((pt, i) =>
-            pt.alert && (!points[i - 1]?.alert || i === index) ? (
-              <Circle
-                key={i}
-                cx={x(i)}
-                cy={y(pt.energy)}
-                r={6}
-                fill={red}
-                stroke={white}
-                strokeWidth={1.5}
-              />
-            ) : null,
-          )}
-          {!p.alert && (
-            <>
-              <Circle cx={x(index)} cy={y(p.energy)} r={4} fill={green} />
-              <Circle cx={x(index)} cy={y(p.threshold)} r={4} fill={amber} />
-            </>
-          )}
-        </Svg>
+      {w > 90 && (
+        <View pointerEvents="none">
+          <Svg width={w} height={h}>
+            <Defs>
+              <ClipPath id="overThreshold">
+                <Path
+                  d={threshold + " L" + right + " " + top + " H" + left + " Z"}
+                />
+              </ClipPath>
+            </Defs>
+            {Array.from({ length: rows + 1 }, (_, i) => {
+              const v = high - ((high - low) * i) / rows;
+              return (
+                <React.Fragment key={i}>
+                  <Path
+                    d={"M" + left + " " + y(v) + "H" + right}
+                    stroke={border}
+                    strokeDasharray="3 4"
+                  />
+                  <Label
+                    x={w - 1}
+                    y={y(v) + 4}
+                    textAnchor="end"
+                    fill={muted}
+                    fontSize={11}
+                  >
+                    {Number(v.toFixed(1))}
+                  </Label>
+                </React.Fragment>
+              );
+            })}
+            {ticks.map((j) => {
+              return (
+                <React.Fragment key={j}>
+                  <Path
+                    d={"M" + x(j) + " " + top + "V" + bottom}
+                    stroke={border}
+                    opacity={0.6}
+                  />
+                  <Label
+                    x={x(j)}
+                    y={h - 5}
+                    textAnchor="middle"
+                    fill={muted}
+                    fontSize={11}
+                  >
+                    {points[j].time}
+                  </Label>
+                </React.Fragment>
+              );
+            })}
+            <Path
+              d={energy + " L" + right + " " + bottom + " H" + left + " Z"}
+              fill={red}
+              opacity={0.24}
+              clipPath="url(#overThreshold)"
+            />
+            <Path
+              d={threshold}
+              fill="none"
+              stroke={amber}
+              strokeWidth={1.4}
+              strokeLinejoin="round"
+            />
+            <Path
+              d={energy}
+              fill="none"
+              stroke={green}
+              strokeWidth={1.8}
+              strokeLinejoin="round"
+            />
+            <Path
+              d={"M" + cx + " 21V" + bottom}
+              stroke={muted}
+              strokeDasharray="3 3"
+            />
+            <Circle
+              cx={cx}
+              cy={y(p.threshold)}
+              r={4}
+              fill={amber}
+              stroke={bg}
+              strokeWidth={1.5}
+            />
+            <Circle
+              cx={cx}
+              cy={y(p.energy)}
+              r={4.5}
+              fill={p.alert ? red : green}
+              stroke={white}
+              strokeWidth={1.4}
+            />
+            <Rect
+              x={label - 25}
+              y={0}
+              width={50}
+              height={20}
+              rx={4}
+              fill="#304155"
+            />
+            <Label
+              x={label}
+              y={14}
+              textAnchor="middle"
+              fill={white}
+              fontSize={11}
+            >
+              {p.time}
+            </Label>
+          </Svg>
+        </View>
       )}
-    </View>
+    </Pressable>
   );
 }

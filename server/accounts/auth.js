@@ -15,17 +15,15 @@ const derive = (phrase, salt) =>
     maxmem: 192 * 1024 * 1024,
   });
 const { fail } = require("./request");
-function createAuth(stmt) {
+function createAuth(store) {
   const limits = new Map();
   let pending = 0;
-  function current(token) {
+  function current(token, full = true) {
     if (typeof token !== "string" || !/^[a-f0-9]{64}$/.test(token)) return;
-    return stmt(
-      "SELECT users.id,email,state FROM sessions JOIN users ON users.id=uid WHERE digest=? AND expires>?",
-    ).get(hash(token), Date.now());
+    return store.current(hash(token), full);
   }
   function view(user) {
-    return { email: user.email, ...JSON.parse(user.state) };
+    return { email: user.email, ...user.state };
   }
   async function authenticate(key, data, ip) {
     const now = Date.now();
@@ -44,7 +42,7 @@ function createAuth(stmt) {
     )
       fail(400, "Email không hợp lệ.");
     const register = key === "api/register",
-      row = stmt("SELECT id,salt,verifier FROM users WHERE email=?").get(email);
+      row = await store.find(email);
     if (register && row) fail(409, "Email đã đăng ký. Hãy đăng nhập.");
     const phrase = register
       ? Array.from(
@@ -66,32 +64,25 @@ function createAuth(stmt) {
       pending--;
     }
     if (register) {
-      const result = stmt(
-        "INSERT OR IGNORE INTO users(email,salt,verifier,state) VALUES (?,?,?,?)",
-      ).run(
+      const result = await store.register({
         email,
         salt,
-        verifier.toString("hex"),
-        JSON.stringify({
+        verifier: verifier.toString("hex"),
+        state: {
           createdAt: now,
           watch: [],
           account: { cash: 100000, positions: {}, history: [] },
           version: 0,
-        }),
-      );
-      if (!result.changes) fail(409, "Email đã đăng ký.");
+        },
+      });
+      if (!result) fail(409, "Email đã đăng ký.");
       return { phrase };
     }
     if (!row || !timingSafeEqual(Buffer.from(row.verifier, "hex"), verifier))
       fail(401, "Email hoặc sáu từ không đúng.");
     const token = randomBytes(32).toString("hex");
-    stmt("DELETE FROM sessions WHERE expires<=?").run(now);
-    stmt("INSERT INTO sessions VALUES (?,?,?)").run(
-      hash(token),
-      row.id,
-      now + 12 * 3600000,
-    );
-    return { token, ...view(current(token)) };
+    await store.login(hash(token), row.id, now + 12 * 3600000);
+    return { token, ...view(await current(token)) };
   }
   return { authenticate, current, view };
 }

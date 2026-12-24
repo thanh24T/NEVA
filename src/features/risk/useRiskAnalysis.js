@@ -4,12 +4,12 @@ import { stocks } from "../../../shared/instruments";
 
 export function useRiskAnalysis(asset) {
   const [job, setJob] = useState(null);
-  const [index, setIndex] = useState(0);
+  const [index, setIndex] = useState(null);
 
   const busy = job && !job.done;
 
   async function start() {
-    setIndex(0);
+    setIndex(null);
     setJob({ message: "Đang gửi yêu cầu…" });
     try {
       setJob(await requestAnalysis(asset.id, "POST"));

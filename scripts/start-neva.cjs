@@ -1,21 +1,11 @@
 const { spawn } = require("node:child_process");
-const { networkInterfaces } = require("node:os");
+const { lanAddress } = require("../server/lan");
 const { setTimeout: delay } = require("node:timers/promises");
 
-const addresses = Object.values(networkInterfaces())
-  .flat()
-  .filter(
-    (ip) =>
-      ip.family === "IPv4" &&
-      !ip.internal &&
-      !ip.address.startsWith("169.254."),
-  )
-  .map((ip) => ip.address);
-const lan = addresses.includes(process.env.NEVA_LAN_IP)
-  ? process.env.NEVA_LAN_IP
-  : addresses.length === 1
-    ? addresses[0]
-    : undefined;
+const args = process.argv.slice(2);
+const auto = !args.some((v) =>
+  ["--localhost", "--tunnel", "localhost", "tunnel"].includes(v),
+);
 
 async function ready(host) {
   try {
@@ -42,7 +32,14 @@ async function start() {
         "server/index.js",
         "--web",
       ],
-      { stdio: "inherit", env: { ...process.env, NEVA_LAN_IP: lan || "" } },
+      {
+        stdio: "inherit",
+        env: {
+          ...process.env,
+          NEVA_AUTO_LAN: auto ? "1" : "0",
+          NEVA_LAN_IP: auto ? process.env.NEVA_LAN_IP || "" : "",
+        },
+      },
     );
     for (let i = 0; i < 40 && !(await ready("127.0.0.1")); i++) {
       if (backend.exitCode !== null)
@@ -52,14 +49,15 @@ async function start() {
     if (!(await ready("127.0.0.1")))
       throw Error("NEVA chưa phản hồi trên cổng 8787.");
   }
-  if (!lan || !(await ready(lan))) {
-    console.warn(
-      "Kiểm tra NEVA_LAN_IP trong .env.mobile.local để kết nối điện thoại.",
-    );
-  }
+  runExpo(auto ? lanAddress() : undefined);
+}
+function runExpo(lan) {
+  if (lan) console.log("NEVA trên điện thoại: http://" + lan + ":8787");
+  else if (auto) console.warn("Đang chờ kết nối mạng LAN hoặc Wi-Fi.");
+  let restart = false;
   const expo = spawn(
     process.execPath,
-    [require.resolve("expo/bin/cli"), "start", ...process.argv.slice(2)],
+    [require.resolve("expo/bin/cli"), "start", ...args],
     {
       stdio: "inherit",
       env: {
@@ -68,7 +66,18 @@ async function start() {
       },
     },
   );
+  const timer =
+    auto &&
+    setInterval(() => {
+      const next = lanAddress();
+      if (!next || next === lan || restart) return;
+      console.log("Wi-Fi đã đổi. Quét lại mã QR mới trong Expo Go.");
+      restart = true;
+      expo.kill();
+    }, 3500);
   expo.once("exit", (code) => {
+    if (timer) clearInterval(timer);
+    if (restart) return runExpo(lanAddress());
     backend?.kill();
     process.exitCode = code ?? 0;
   });

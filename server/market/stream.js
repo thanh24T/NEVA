@@ -46,10 +46,15 @@ function attachStream(server, load, url = endpoint, authorize, perps) {
     path: "/stream",
     ...(authorize
       ? {
-          verifyClient: ({ req }) =>
-            authorize(
-              req.headers["sec-websocket-protocol"]?.split(",")[1]?.trim(),
-            ),
+          verifyClient: async ({ req }, done) => {
+            let valid = false;
+            try {
+              valid = await authorize(
+                req.headers["sec-websocket-protocol"]?.split(",")[1]?.trim(),
+              );
+            } catch {}
+            done(!!valid, 401);
+          },
           handleProtocols: () => "neva",
         }
       : {}),
@@ -70,6 +75,24 @@ function attachStream(server, load, url = endpoint, authorize, perps) {
       client.send(body);
   }
   let updated = 0;
+  // Coalesce bursts for the focused contract without resending the entire catalog.
+  const dirty = new Set();
+  let flush;
+  perps?.onQuote?.((id) => {
+    dirty.add(id);
+    if (flush) return;
+    flush = setTimeout(() => {
+      flush = null;
+      for (const client of wss.clients) {
+        const key = client.perpFocus;
+        if (!client.fastQuotes || !dirty.has(key)) continue;
+        const quote = perps.current()[key];
+        if (quote && (!authorize || client.authorizedUntil > Date.now()))
+          send(client, JSON.stringify({ type: "perp", id: key, quote }));
+      }
+      dirty.clear();
+    }, 180);
+  });
   let acknowledged = { trades: [], quotes: [] },
     awaiting = false,
     authenticated = false;
@@ -119,8 +142,21 @@ function attachStream(server, load, url = endpoint, authorize, perps) {
   function publish() {
     updated = Date.now();
     for (const client of wss.clients) {
-      if (authorize && !authorize(client.session)) client.close(4001);
+      if (authorize && client.authorizedUntil <= updated) client.close(4001);
       else {
+        if (authorize && !client.checking) {
+          client.checking = true;
+          Promise.resolve()
+            .then(() => authorize(client.session))
+            .then((valid) => {
+              if (valid) client.authorizedUntil = Date.now() + 5000;
+              else client.close(4001);
+            })
+            .catch(() => client.close(1011))
+            .finally(() => {
+              client.checking = false;
+            });
+        }
         const ids = client.focus ? [...symbols, client.focus] : symbols;
         const select = (obj) =>
           Object.fromEntries(
@@ -246,6 +282,7 @@ function attachStream(server, load, url = endpoint, authorize, perps) {
     });
   }
   wss.on("connection", (client, req) => {
+    client.authorizedUntil = Date.now() + 5000;
     client.session = req.headers["sec-websocket-protocol"]
       ?.split(",")[1]
       ?.trim();
@@ -258,7 +295,8 @@ function attachStream(server, load, url = endpoint, authorize, perps) {
     }
     client.on("message", async (raw) => {
       try {
-        const { focus, perpFocus } = JSON.parse(raw);
+        const { focus, perpFocus, fastQuotes } = JSON.parse(raw);
+        client.fastQuotes = fastQuotes === true;
         if (typeof perpFocus === "string" || perpFocus === null) {
           client.perpFocus = perpFocus;
           updatePerpViewers();

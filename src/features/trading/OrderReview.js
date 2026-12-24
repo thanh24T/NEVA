@@ -224,6 +224,27 @@ export default function OrderReview({
             ),
           )}
         </View>
+        {order.exits && (
+          <>
+            <Line
+              name="Chốt lời"
+              value={order.exits.tp ? usd(order.exits.tp) : "—"}
+              color={green}
+            />
+            <Line
+              name="Cắt lỗ"
+              value={order.exits.sl ? usd(order.exits.sl) : "—"}
+              color={red}
+            />
+          </>
+        )}
+        {!!(old?.tp || old?.sl) && (
+          <T s={12} c={muted}>
+            {size * next > 0
+              ? "Giữ TP/SL cho toàn bộ vị thế còn lại."
+              : "Hủy TP/SL của vị thế cũ."}
+          </T>
+        )}
         <T s={12} c={issue ? "#ffc367" : muted} style={{ lineHeight: 18 }}>
           {issue ||
             (a.perp

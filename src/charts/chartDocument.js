@@ -45,9 +45,114 @@ const renderer = `function renderer() {
     day: "2-digit",
   });
   let notified = false;
-  window.draw = ({ rows, line, r }) => {
+  // Best quotes can change without a trade. Keep them out of OHLC and volume.
+  let liveLine, level, label;
+  function updateQuote() {
+    if (!price) return;
+    if (!level) {
+      if (liveLine) {
+        price.removePriceLine(liveLine);
+        price.applyOptions({ lastValueVisible: true, priceLineVisible: true });
+        liveLine = null;
+      }
+      return;
+    }
+    const options = {
+      price: level, title: label, color: label === "Ask" ? "#ff687f" : "#46e1bc",
+      lineWidth: 1, lineStyle: L.LineStyle.Dashed, axisLabelVisible: true,
+    };
+    if (liveLine) liveLine.applyOptions(options);
+    else {
+      price.applyOptions({ lastValueVisible: false, priceLineVisible: false });
+      liveLine = price.createPriceLine(options);
+    }
+  }
+  // Persist geometry only. Drawing actions never submit orders.
+  let tool = null, start = null, preview = null;
+  const drawings = [];
+  function publishShapes(){
+    const msg={type:"neva-shapes",r:Number(mode.split("-")[0]),shapes:drawings.map(item=>item.options?{kind:"horizontal",value:item.options.price}:{kind:"trend",points:item.points})};
+    if(window.ReactNativeWebView) window.ReactNativeWebView.postMessage(JSON.stringify(msg));
+    else parent.postMessage(msg,"*");
+  }
+  function horizontal(value){
+    const options={price:value,color:"#ffbf61",lineWidth:1,lineStyle:L.LineStyle.Solid,axisLabelVisible:true};
+    drawings.push({options,line:price.createPriceLine(options)});
+  }
+  function trend(){
+    return chart.addSeries(L.LineSeries,{color:"#73abff",lineWidth:2,lastValueVisible:false,priceLineVisible:false,pointMarkersVisible:true,pointMarkersRadius:3,autoscaleInfoProvider:()=>null});
+  }
+  function cancelPreview() {
+    if (preview) chart.removeSeries(preview);
+    start = preview = null;
+  }
+  function undo() {
+    const item = drawings.pop();
+    if (item?.series) chart.removeSeries(item.series);
+    if (item?.line) price.removePriceLine(item.line);
+  }
+  // Read individual taps even when the chart groups two as a double-click.
+  let down;
+  document.addEventListener("pointerdown", e=>{
+    down = tool && e.isPrimary && e.button===0 ? [e.clientX,e.clientY] : null;
+  },true);
+  document.addEventListener("pointercancel",()=>{ down=null; },true);
+  document.addEventListener("pointerup", e=>{
+    const from = down;
+    down = null;
+    if (!from || !tool || !price || Math.hypot(e.clientX-from[0],e.clientY-from[1])>6) return;
+    if(e.clientX>=chart.paneSize().width || e.clientY>=chart.paneSize().height) return;
+    const time = chart.timeScale().coordinateToTime(e.clientX);
+    const value = price.coordinateToPrice(e.clientY);
+    if (!Number.isFinite(value)) return;
+    if (tool==="horizontal") {
+      horizontal(value);
+      publishShapes();
+    } else if (tool==="trend" && time != null) {
+      if (!start) {
+        start={time,value};
+        preview=trend();
+        preview.setData([start]);
+      } else if (start.time!==time) {
+        const points=[start,{time,value}].sort((a,b)=>a.time-b.time);
+        preview.setData(points);
+        drawings.push({series:preview,points});
+        publishShapes();
+        start=preview=null;
+      }
+    }
+  },true);
+  window.draw = ({ type, rows, line, r, quote, quoteSide, tool:command,shapes }) => {
+    if(type==="neva-restore"){
+      if(!price || !mode.startsWith(r+"-") || drawings.length || start)return;
+      for(const shape of shapes){
+        if(shape.kind==="horizontal") horizontal(shape.value);
+        else {
+          const series=trend();
+          series.setData(shape.points);
+          drawings.push({series,points:shape.points});
+        }
+      }
+      return;
+    }
+    if(type==="neva-tool"){
+      if(command==="undo") {if(start)cancelPreview();else {undo();publishShapes();}}
+      else {cancelPreview();tool=command;}
+      return;
+    }
+    if (type === "neva-quote") {
+      level = Number.isFinite(quote) && quote > 0 ? quote : null;
+      label = quoteSide;
+      updateQuote();
+      return;
+    }
     const key = r + "-" + line;
     if (key !== mode) {
+      if (mode && mode.split("-")[0] !== String(r)) {
+        cancelPreview();
+        while(drawings.length) undo();
+        tool = null;
+      }
       if (price) chart.removeSeries(price);
       price = line
         ? chart.addSeries(L.LineSeries, { color: "#46e1bc", lineWidth: 2 })
@@ -58,6 +163,19 @@ const renderer = `function renderer() {
             wickUpColor: "#46e1bc",
             wickDownColor: "#ff687f",
           });
+      liveLine = null;
+      price.applyOptions({
+        autoscaleInfoProvider: (original) => {
+          const info = original();
+          if (level && info?.priceRange) {
+            info.priceRange.minValue = Math.min(info.priceRange.minValue, level);
+            info.priceRange.maxValue = Math.max(info.priceRange.maxValue, level);
+          }
+          return info;
+        },
+      });
+      updateQuote();
+      for(const item of drawings) if(item.options) item.line=price.createPriceLine(item.options);
       chart.applyOptions({
         localization: {
           timeFormatter: (t) =>
@@ -114,7 +232,7 @@ const renderer = `function renderer() {
     }
   };
   window.addEventListener("message", (e) => {
-    if (e.source === parent && e.data?.type === "neva-bars")
+    if (e.source === parent && ["neva-bars","neva-quote","neva-tool","neva-restore"].includes(e.data?.type))
       window.draw(e.data);
   });
 }`;

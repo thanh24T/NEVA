@@ -39,6 +39,41 @@ function liquidation(p) {
     (p.avg - positionMargin(p) / p.size) / (1 - Math.sign(p.size) * 0.005),
   );
 }
+function validateExits(pos, q, limits) {
+  if (
+    !pos?.size ||
+    !pos.perp ||
+    !limits ||
+    typeof limits !== "object" ||
+    Array.isArray(limits)
+  )
+    throw Error("Cần vị thế XYZ để đặt TP/SL.");
+  const { tp = null, sl = null } = limits;
+  const sign = Math.sign(pos.size);
+  const exit = sign > 0 ? q?.bid : q?.ask;
+  for (const price of [tp, sl])
+    if (
+      price !== null &&
+      (!Number.isFinite(price) ||
+        price <= 0 ||
+        !Number.isFinite(price * pos.size))
+    )
+      throw Error("Giá TP/SL phải là số dương.");
+  if (tp !== null && !((tp - pos.avg) * sign > 0 && (tp - exit) * sign > 0))
+    throw Error("TP phải nằm phía có lãi và chưa chạm giá đóng.");
+  if (
+    sl !== null &&
+    !((sl - exit) * sign < 0 && (sl - liquidation(pos)) * sign > 0)
+  )
+    throw Error("SL phải nằm giữa giá đóng hiện tại và mức thanh lý.");
+  return { tp, sl };
+}
+function exitReason(pos, q) {
+  const price = pos.size > 0 ? q.bid : q.ask;
+  if (pos.tp && (price - pos.tp) * pos.size >= 0) return "Chốt lời";
+  if (pos.sl && (price - pos.sl) * pos.size <= 0) return "Cắt lỗ";
+  return null;
+}
 function trade(
   account,
   id,
@@ -53,7 +88,7 @@ function trade(
   if (
     !Number.isInteger(qty) ||
     qty < 1 ||
-    qty > 100000 ||
+    (qty > 100000 && old.size !== -side * qty) ||
     ![1, -1].includes(side) ||
     !Number.isFinite(price) ||
     price <= 0
@@ -81,6 +116,9 @@ function trade(
       ...(perp && size
         ? {
             perp: true,
+            ...(old.size * size > 0 && (old.tp || old.sl)
+              ? { tp: old.tp, sl: old.sl }
+              : {}),
             fundingHour:
               old.size * size > 0
                 ? old.fundingHour
@@ -112,7 +150,7 @@ function trade(
         leverage: preview.opened ? leverage : leverageOf(old),
       },
       ...account.history,
-    ].slice(0, 200),
+    ],
   };
 }
 function settle(account, quotes, now = Date.now()) {
@@ -142,10 +180,12 @@ function settle(account, quotes, now = Date.now()) {
             side: Math.sign(pos.size),
           },
           ...account.history,
-        ].slice(0, 200),
+        ],
       };
     }
-    if ((q.p - liquidation(pos)) * pos.size <= 0) {
+    const liquidated = (q.p - liquidation(pos)) * pos.size <= 0;
+    const reason = liquidated ? "Thanh lý" : exitReason(pos, q);
+    if (reason) {
       const bankruptcy = pos.avg - positionMargin(pos) / pos.size;
       const price =
         pos.size > 0
@@ -156,17 +196,20 @@ function settle(account, quotes, now = Date.now()) {
         id,
         -Math.sign(pos.size),
         Math.abs(pos.size),
-        price,
+        liquidated ? price : pos.size > 0 ? q.bid : q.ask,
         0,
         1,
         true,
       );
-      account.history[0].kind = "Thanh lý";
+      account.history[0].kind = reason;
+      account.history[0].time = now;
     }
   }
   return account;
 }
 module.exports = {
+  validateExits,
+  exitReason,
   freshPerp,
   execution,
   liquidation,
