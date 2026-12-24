@@ -19,7 +19,7 @@ NEVA là ứng dụng theo dõi thị trường và mô phỏng giao dịch, đ�
 ## Công nghệ
 
 - **Frontend:** React Native 0.88, Expo SDK 58, React Native Web, Expo Router, lightweight-charts.
-- **Backend:** Node.js 22, HTTP API tích hợp trong dự án, WebSocket, SQLite (`node:sqlite`).
+- **Backend:** Node.js 22, HTTP API tích hợp trong dự án, WebSocket, PostgresQL.
 - **Phân tích:** Python, pandas, NumPy, scikit-learn, PyTorch, Databento và exchange-calendars.
 - **Đóng gói:** Docker và Docker Compose.
 - **Nguồn dữ liệu tùy chọn:** Alpaca market data; Groq cho dịch tin và phần giải thích báo cáo.
@@ -91,7 +91,7 @@ docker compose logs -f
 docker compose down
 ```
 
-Dữ liệu tài khoản SQLite và bộ nhớ đệm phân tích được lưu trong Docker volumes để không mất khi container được tạo lại. `docker compose down` không xóa volumes. Không dùng `docker compose down -v` trừ khi chủ động muốn xóa dữ liệu.
+Dữ liệu tài khoản PostgresQL và bộ nhớ đệm phân tích được lưu trong Docker volumes để không mất khi container được tạo lại. `docker compose down` không xóa volumes. Không dùng `docker compose down -v` trừ khi chủ động muốn xóa dữ liệu.
 
 Có thể đổi cổng host bằng các biến `NEVA_PORT` (mặc định `8787`) và `EXPO_PORT` (mặc định `8081`). Tạo file `.env` cạnh `docker-compose.yml` để Docker Compose đọc các biến cấu hình.
 
@@ -103,7 +103,7 @@ Các biến dưới đây là tùy chọn trừ khi cần tính năng tương �
 | --- | --- |
 | `PORT` | Cổng API; mặc định `8787`. |
 | `NEVA_BIND_HOST` | Địa chỉ bind của API. Dùng `0.0.0.0` trong container. |
-| `NEVA_DATABASE` | Đường dẫn file SQLite; mặc định `.neva.sqlite` trong thư mục dự án. |
+| `NEVA_DATABASE` | PostgresQL. |
 | `NEVA_PUBLIC_ORIGIN` | Origin web được phép gọi API. Khi dùng web qua LAN hoặc domain, đặt đúng origin, ví dụ `http://192.168.1.10:8787`. |
 | `APCA_API_KEY_ID`, `APCA_API_SECRET_KEY` | Khóa Alpaca để lấy dữ liệu cổ phiếu và market stream. |
 | `DATABENTO_API_KEY` | Khóa Databento để tải dữ liệu lịch sử cho phân tích rủi ro. |
